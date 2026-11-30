@@ -1,8 +1,24 @@
 {
-    "version":  "2.1.113",
+    "version":  "2.1.114",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "pdfmagaz",
+                           "name": "PDFMagaz",
+                           "version": "0.1.0-cinder",
+                           "description": "Browse magazine issues. Downloads require a connected debrid service that supports the issue's file host.",
+                           "language": "Multilingual",
+                           "contentType": "magazine",
+                           "contentTypes": [
+                               "magazine"
+                           ],
+                           "debridSupport": "required",
+                           "debridDescription": "NovaFile is preferred. NitroFlare mirrors require a connected Real-Debrid account. TorBox lists NovaFile as unsupported.",
+                           "excludeFromDefaultMetadataProviders": true,
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/pdfmagaz.js",
+                           "minCinderVersion": "1.0.2"
+                       },
                        {
                            "id": "mobilism",
                            "name": "Mobilism",
