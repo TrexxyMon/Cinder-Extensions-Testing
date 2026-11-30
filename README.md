@@ -13,6 +13,8 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
+- **ReleaseBB Magazines** browses and searches magazine issues. Downloads use a connected debrid service and the issue's public Uploady or Rapidgator PDF mirrors. Some older issues offer only a protected link page.
+- **MagazineLib** browses and searches magazine issues and downloads available public PDFs directly. No debrid account is required. If MagazineLib reaches its download limit, the extension shows when you can retry whenever the site provides a wait time.
 - **PDFMagaz** searches and browses PDF magazine issues. NovaFile is tried first. When an issue has only NitroFlare, or its NovaFile links return 404/410, NitroFlare requires Real-Debrid. Enable **Use NitroFlare via Real-Debrid** in extension settings to retry an issue whose NovaFile link your service rejects. TorBox lists NovaFile as unsupported.
 - **Mobilism**: On-device forum search with your website login, release metadata, supported direct links and optional debrid. Books by default; audiobook results are opt-in. See [setup, host limitations and validation status](docs/mobilism.md).
 - **Z-Library (Direct)**: Scrapes Z-Library mirrors with IP rotation and Cloudflare bypass.
