@@ -1,8 +1,33 @@
 {
-    "version":  "2.1.114",
+    "version":  "2.1.115",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "releasebb-magazines",
+                           "name": "ReleaseBB Magazines",
+                           "version": "0.1.0-cinder",
+                           "description": "Browse and search magazine issues on ReleaseBB.",
+                           "language": "Multilingual",
+                           "contentType": "magazine",
+                           "contentTypes": ["magazine"],
+                           "debridSupport": "required",
+                           "debridDescription": "Requires a connected debrid service that supports one of the issue's Uploady or Rapidgator mirrors.",
+                           "excludeFromDefaultMetadataProviders": true,
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/2e57e7ce771514407d1d16b39e32503725e3e79a/releasebb_magazines.js"
+                       },
+                       {
+                           "id": "magazinelib",
+                           "name": "MagazineLib",
+                           "version": "0.1.0-cinder",
+                           "description": "Search magazine issues and download available public PDFs.",
+                           "language": "Multilingual",
+                           "contentType": "magazine",
+                           "contentTypes": ["magazine"],
+                           "debridSupport": "none",
+                           "excludeFromDefaultMetadataProviders": true,
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/2e57e7ce771514407d1d16b39e32503725e3e79a/magazinelib.js"
+                       },
                        {
                            "id": "pdfmagaz",
                            "name": "PDFMagaz",
