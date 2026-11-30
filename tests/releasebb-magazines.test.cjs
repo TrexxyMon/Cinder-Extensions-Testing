@@ -25,7 +25,7 @@ function load(data, status = 200) {
   const urls = [];
   const options = [];
   const context = vm.createContext({ cinder: { parseHTML: parser.exports.parseHTML,
-    fetch: async (url, init) => { urls.push(url); options.push(init); return { data, status }; } } });
+    fetch: async (url, init) => { urls.push(url); options.push(init); return { data: typeof data === 'function' ? data(url) : data, status }; } } });
   vm.runInContext(script, context);
   return { source: context.__cinderExport, urls, options };
 }
@@ -99,6 +99,74 @@ test('legacy protected listings report an actionable error without fetching the 
   const { source, urls } = load(detail(['http://protected.to/f-ad123456']));
   await assert.rejects(() => source.resolve({ id: issue }), /protected link pages/);
   assert.deepEqual(urls, ['https://post.rlsbb.to' + issue]);
+});
+
+const protectedHref = 'https://protected.to/f-e39683f8c71b88b1';
+const computer = 'Computeractive - 2 December 2026';
+const computerSlug = '/computeractive-2-december-2026/';
+const actualName = 'bcomputeractive.2.december.2026.b.pdf';
+const firstRapid = 'https://rapidgator.net/file/ceaf18dffee7fa2c5b7d521f521e973a/' + actualName + '.html';
+const secondRapid = firstRapid.replace('ceaf18dffee7fa2c5b7d521f521e973a', '98b09c34edcef2cdb2c2f22a98795a0d');
+const fileQ = 'https://fileq.net/crijknf9hmz7/' + actualName + '.html';
+const comment = (title, href) => '<li class="comment"><div id="commentbody-1"><p>' + title +
+  '<br>Download<br><a href="' + href + '">PDF</a></p></div></li>';
+function computerPage(editorial, comments) {
+  return '<main><div class="post-wrapper">' + article(editorial, 'magazines', false, computerSlug)
+    .replaceAll('Science &amp; Nature: December 2026', computer)
+    + '<ul class="commentList">' + comments + '</ul></div></main>';
+}
+
+test('same-edition public FileQ and Rapidgator PDFs work for Computeractive, with editorial mirrors preferred', async () => {
+  const comments = comment('<b><b>' + computer + '</b></b>', firstRapid)
+    + comment('<strong><br/>=======<br/> ➡ Bcomputeractive.2.December.2026.B<br/>41 MB', secondRapid)
+    + comment('Bcomputeractive-<b>2</b>-<b>DECEMBER</b>-2026-b-Pdf', fileQ)
+    + comment(computer, firstRapid.replace('.pdf', '.rar'));
+  const h = load(computerPage([protectedHref, protectedHref], comments));
+  const result = await h.source.resolve({ id: computerSlug });
+  assert.equal(result.debridLink, fileQ);
+  assert.deepEqual(Array.from(result.debridLinks), [firstRapid, secondRapid]);
+  assert.equal(result.fileName, 'Computeractive - 2 December 2026.pdf');
+  assert.equal(result.url, undefined);
+  assert.match((await h.source.getBookDetails(computerSlug)).description, /FileQ and Rapidgator/);
+  assert.ok(h.urls.every(url => url === 'https://post.rlsbb.to' + computerSlug));
+  const preferred = await load(computerPage([protectedHref, up], comments)).source.resolve({ id: computerSlug });
+  assert.equal(preferred.debridLink, up);
+  assert.equal(preferred.debridLinks.length, 0);
+});
+
+test('both the comment heading and public PDF filename must match the whole edition', async () => {
+  const comments = comment(computer.replace('2 December', '12 December'), firstRapid)
+    + comment(computer, firstRapid.replace('2.december', '12.december'))
+    + comment(computer, firstRapid.replace(actualName, 'computeractive.pdf'))
+    + comment(computer, fileQ.replace('fileq.net/', 'fileq.net.fake.example/'))
+    + comment(computer, fileQ.replace('.pdf', '.pdf.exe'))
+    + comment(computer, firstRapid.replace('.pdf', '.bonus.pdf'))
+    + '<li><p>' + computer + '<br/><a href="' + fileQ + '">advertisement</a></p></li>';
+  const { source } = load(computerPage([protectedHref], comments));
+  assert.match((await source.getBookDetails(computerSlug)).description, /Search Downloads/);
+  await assert.rejects(() => source.resolve({ id: computerSlug }), /Search Downloads/);
+});
+
+function listed(links, count, slug) {
+  return article(links, 'magazines', true, slug).replace('</article>',
+    (count === undefined ? '' : '<span class="postComments"><a>' + count + ' Comments</a></span>') + '</article>');
+}
+const nextPage = '<nav class="pagination"><a class="next page-numbers" href="/page/2/">Next</a></nav>';
+
+test('search and discovery retain issues for metadata without extra requests for host availability', async () => {
+  const pages = [
+    '<main>' + listed([protectedHref], 0, '/protected/') + nextPage + '</main>',
+    '<main>' + listed([protectedHref], 4, '/may-have-mirrors/') + listed([], 0, '/truncated/')
+      + listed([protectedHref, up], 0, '/mixed/') + listed([protectedHref], undefined, '/unknown/') + nextPage + '</main>',
+    '<main>' + listed([rg], 0, '/next-real-issue/') + '</main>'
+  ];
+  const { source, urls } = load(url => pages[Number(/\/page\/(\d+)/.exec(url)?.[1] || 1) - 1]);
+  for (const fn of [n => source.search('Science', n), n => source.getDiscoverItems('latest', n)]) {
+    assert.deepEqual(Array.from(await fn(1), item => item.id), ['/protected/']);
+    assert.deepEqual(Array.from(await fn(2), item => item.id), ['/may-have-mirrors/', '/truncated/', '/mixed/', '/unknown/']);
+    assert.deepEqual(Array.from(await fn(3), item => item.id), ['/next-real-issue/']);
+  }
+  assert.equal(urls.length, 6);
 });
 
 test('rejects wrong pages, unsafe issue paths and transient rate-limit shells', async () => {
