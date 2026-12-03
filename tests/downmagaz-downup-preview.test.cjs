@@ -964,3 +964,206 @@ test('an ordinary premium submit with inert form and click handlers still works'
   assertPersonalDownload(await h.source.resolve(item), signedAttachment);
   assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 1);
 });
+
+// Reconstruct the visible caption from the iPhone screenshots. The hidden inputs below
+// are fixture data for a normal HTML form; the screenshots do not expose DownUp's HTML.
+const createLinkButton = '<button type="submit"><span>Create download link</span>'
+  + '<small>SIZE: 19.4 MB</small></button>';
+const dualStateButton = '<button type="submit" name="btn_download" class="download-btn">'
+  + '<span data-status="disabled">Downloading…</span>'
+  + '<span data-status="active">Create download link</span><small>SIZE: 19.4 MB</small></button>';
+function createLinkForm({
+  op = 'download2', id = 'ct75flrfkwsa', fields = '', button = createLinkButton,
+} = {}) {
+  return '<form method="POST"><input type="hidden" name="op" value="' + op + '">'
+    + '<input type="hidden" name="id" value="' + id + '">'
+    + '<input type="hidden" name="token" value="issue+token &amp; nonce">'
+    + fields + button + '</form>';
+}
+
+test('a premium selection followed by a distinct Create download link form hands only the final POST to the downloader', async () => {
+  const h = accountFormCase(signedInMenu + premiumForm(), {
+    post: () => ok(signedInMenu + createLinkForm(), { url: canonical }),
+  });
+  const result = await h.source.resolve(item);
+  const posts = h.calls.filter(call => call.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(result.url, canonical);
+  assert.equal(result.headers.Referer, canonical);
+  assert.equal(new URLSearchParams(result.downloadRequest.body).get('op'), 'download2');
+});
+
+test('a premium receipt repeating its first operation never schedules a second submission', async () => {
+  const h = accountFormCase(signedInMenu + premiumForm(), {
+    post: () => ok(signedInMenu + createLinkForm({ op: 'download1' }), { url: canonical }),
+  });
+  await assert.rejects(h.source.resolve(item));
+  assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 1);
+});
+
+test("DownUp's enabled download button can contain a dormant Downloading caption", async () => {
+  const h = accountFormCase(signedInMenu + createLinkForm({ button: dualStateButton }));
+  const result = await h.source.resolve(item);
+  assert.equal(result.downloadRequest.method, 'POST');
+  assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 0);
+});
+
+test('a bare file ID can use a named canonical URL for the same issue on its create-link page', async () => {
+  const bare = 'https://downup.me/ct75flrfkwsa';
+  for (const namedUrl of [canonical, canonical.replace('ct75flrfkwsa', 'anotherid123')]) {
+    const pageHtml = '<link rel="canonical" href="' + namedUrl + '">' + signedInMenu + createLinkForm();
+    const h = personal({ links: [bare], host: (url, req) =>
+      ok(req.method === 'GET' ? pageHtml : '', { url, headers: { 'content-type': 'text/html' } }) });
+    if (namedUrl === canonical) assert.equal((await h.source.resolve(item)).downloadRequest.method, 'POST');
+    else await assert.rejects(h.source.resolve(item));
+    assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 0);
+  }
+});
+
+for (const marker of [undefined, '', '1']) {
+  test('defer the signed-in Create download link POST to the file transfer, premium marker ' + JSON.stringify(marker), async () => {
+    const fields = marker === undefined ? '' : '<input type="hidden" name="method_premium" value="' + marker + '">';
+    const h = accountFormCase(signedInMenu + createLinkForm({ fields }));
+    const result = await h.source.resolve(item);
+    assert.equal(result.url, canonical);
+    assert.equal(result.downloadRequest?.method, 'POST');
+    assert.ok(!result.downloadRequest.useBrowser, 'the native POST must retain the attachment response bytes');
+    const expected = { op: 'download2', id: 'ct75flrfkwsa', token: 'issue+token & nonce' };
+    if (marker !== undefined) expected.method_premium = marker;
+    assert.deepEqual([...new URLSearchParams(result.downloadRequest.body)].sort(), Object.entries(expected).sort());
+    assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 0);
+  });
+}
+
+for (const [label, html] of [
+  ['unrecognized operation', createLinkForm({ op: 'my_account' })],
+  ['different file ID', createLinkForm({ id: 'elsewhere123' })],
+  ['contradictory filename', createLinkForm({ fields: '<input type="hidden" name="fname" value="Different issue.pdf">' })],
+  ['purchase action', createLinkForm({ button: createLinkButton.replace('type="submit"', 'name="purchase" type="submit"') })],
+  ['actual free submitter', createLinkForm({ button: '<button name="method_free" value="1">Free Download</button>' })],
+  ['countdown', '<p>Please wait 30 seconds before downloading</p>' + createLinkForm()],
+  ['disabled control', createLinkForm({ button: createLinkButton.replace('type="submit"', 'disabled type="submit"') })],
+  ['disabled dual-state button', createLinkForm({ button: dualStateButton.replace('<button ', '<button disabled ') })],
+  ['Create caption only on the inactive side', createLinkForm({ button: dualStateButton.replace('Downloading…', 'Create download link').replace('active">Create download link', 'active">Upgrade') })],
+  ['script-controlled download', createLinkForm({ button: createLinkButton.replace('type="submit"', 'onclick="return checkFile(event)" type="submit"') })],
+  ['two download buttons', createLinkForm({ button: createLinkButton + createLinkButton })],
+  ['two download forms', createLinkForm() + createLinkForm()],
+]) {
+  test('the Create download link label cannot authorize ' + label, async () => {
+    const h = accountFormCase(signedInMenu + html);
+    await assert.rejects(h.source.resolve(item));
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  });
+}
+
+test('a signed-out file page never schedules a Create download link transfer', async () => {
+  const h = accountFormCase('<a href="/login/">Sign in</a>' + createLinkForm(), { session: false });
+  await assert.rejects(h.source.resolve(item));
+  assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+});
+
+test('the issue filename can use a curly apostrophe on its file page and a straight one on its attachment', async () => {
+  const issueId = 'hvsrhbx8g66j';
+  const pageName = 'Computer Music Music Producer\u2019s Guide to Mixing Ed4 2026_downmagaz.net.pdf';
+  const downloadName = pageName.replace('\u2019', "'");
+  const issuePage = 'https://downup.me/' + issueId + '/' + encodeURIComponent(pageName) + '.html';
+  const issuedUrl = 'https://files.downup.me/d/issued/' + encodeURIComponent(downloadName);
+  const form = signedInMenu + premiumForm({ id: issueId, name: downloadName });
+  const html = data => ok(data, { url: issuePage, headers: { 'content-type': 'text/html' } });
+  const h = personal({
+    links: [issuePage],
+    host: (_url, req) => html(req.method === 'GET' ? form : ''),
+    browser: (_url, req) => {
+      assert.equal(req.method, 'POST');
+      assert.equal(new URLSearchParams(req.body).get('fname'), downloadName);
+      return html(readyAnchor(issuedUrl, downloadName));
+    },
+    getBrowserSessionHeaders: async () => ({ Cookie: accountCookie }),
+  });
+  const result = await h.source.resolve(item);
+  assert.equal(result.url, issuedUrl);
+  assert.equal(result.downloadRequest?.method || 'GET', 'GET');
+  assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 1);
+});
+
+test('a one-use signed-in file POST saves its PDF when a second GET would only return the account page', async t => {
+  const form = signedInMenu + createLinkForm();
+  const pdf = Buffer.from('%PDF-1.7\n% token fixture\n%%EOF\n');
+  let posts = 0;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Connection', 'close');
+    if (req.url !== new URL(canonical).pathname || req.headers.cookie !== accountCookie) {
+      res.writeHead(403).end();
+    } else if (req.method === 'HEAD' || req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end(req.method === 'HEAD' ? '' : form);
+    } else if (req.method === 'POST') {
+      posts++;
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const fields = new URLSearchParams(Buffer.concat(chunks).toString());
+      if (posts !== 1 || fields.get('id') !== 'ct75flrfkwsa' || fields.get('op') !== 'download2'
+        || fields.get('token') !== 'issue+token & nonce'
+        || !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type'] || '')) {
+        res.writeHead(400).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="issue.pdf"' });
+      res.end(pdf);
+    } else {
+      res.writeHead(405).end();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const localUrl = 'http://127.0.0.1:' + server.address().port + new URL(canonical).pathname;
+  const fetchLocal = async (url, request) => {
+    assert.equal(url, canonical);
+    const headers = new Headers(request.headers);
+    if (request.credentials === 'include') headers.set('Cookie', accountCookie);
+    return fetch(localUrl, { ...request, headers, signal: AbortSignal.timeout(3000) });
+  };
+  const host = async (url, request) => {
+    const response = await fetchLocal(url, { ...request, credentials: 'include' });
+    return { url, status: response.status, data: await response.text(), headers: Object.fromEntries(response.headers) };
+  };
+  const h = personal({ host, browser: host, getBrowserSessionHeaders: async () => ({ Cookie: accountCookie }) });
+  const result = await h.source.resolve(item);
+  assert.equal(posts, 0, 'the resolver must leave the token intact');
+
+  // Use the installed Cinder source for request encoding, routing and file writing.
+  // Only the device filesystem, network address and OS cookie jar are simulated.
+  const manager = fs.readFileSync(path.join(app, 'src/downloads/DownloadManager.ts'), 'utf8');
+  const compiled = ts.transpileModule(manager + '\nexport { downloadOnNative };', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  let saved;
+  const fsDouble = {
+    documentDirectory: 'file:///fixture/',
+    EncodingType: { Base64: 'base64' },
+    getInfoAsync: async () => ({ exists: true }),
+    writeAsStringAsync: async (_path, data, options) => {
+      assert.equal(options.encoding, 'base64');
+      saved = Buffer.from(data, options.encoding);
+    },
+    deleteAsync: async () => {},
+  };
+  const modules = {
+    buffer: { Buffer },
+    './downloadStorageIdentity': { getStoredDownloadFileName: name => name },
+    '../utils/legacyFileSystem': { getLegacyFS: () => fsDouble },
+  };
+  const api = {};
+  vm.runInNewContext(compiled, { exports: api, require: name => modules[name] || {}, URL, URLSearchParams,
+    fetch: fetchLocal, __DEV__: false });
+  const output = await api.downloadOnNative(result.url, undefined, result.fileName, result.headers, result.downloadRequest);
+  assert.equal(posts, 1);
+  assert.equal(output.size, pdf.length);
+  assert.deepEqual(saved, pdf);
+});

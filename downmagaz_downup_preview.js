@@ -7,7 +7,7 @@ var DownMagazSource = {};
 
 DownMagazSource.id = "downmagaz-downup-preview";
 DownMagazSource.name = "DownMagaz (DownUp Preview)";
-DownMagazSource.version = "4.0.22";
+DownMagazSource.version = "4.0.23";
 DownMagazSource.icon = "\uD83D\uDCF0";
 DownMagazSource.description =
   "Search and browse DownMagaz on device, then resolve issue links for PDF download.";
@@ -325,7 +325,7 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     catch (_) { return ""; }
   }
   function fileKey(name) {
-    return String(name || "").trim().replace(/[ _]+/g, " ").toLowerCase();
+    return String(name || "").trim().replace(/[\u2018\u2019]/g, "'").replace(/[ _]+/g, " ").toLowerCase();
   }
   function format(name) {
     var ext = /\.(pdf|cbz|cbr|epub)$/i.exec(name);
@@ -392,6 +392,7 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
 
   var expected = baseName(page).replace(/\.html?$/i, "");
   var expectedFormat = format(expected);
+  var namedFilePage = !!expectedFormat;
   var fileId = page.match(/^https:\/\/(?:www\.)?downup\.me\/([a-z0-9]{12})/i)[1].toLowerCase();
   function sameFilePage(url) {
     return secureFilePage(url) && url.split("/")[3].split(/[?#]/)[0].toLowerCase() === fileId;
@@ -441,6 +442,21 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     }
   }
   function attachmentFromHtml(doc, base, knownResponseUrl) {
+    if (!namedFilePage && knownResponseUrl && sameFilePage(base)) {
+      var filePageUrls = [base].concat(doc.querySelectorAll('link[rel="canonical"][href], a[href]').map(function(node) {
+        return node.attr("href");
+      }));
+      for (var p = 0; p < filePageUrls.length; p++) {
+        var pageUrl = filePageUrls[p];
+        if (!sameFilePage(pageUrl)) continue;
+        var filename = baseName(pageUrl).replace(/\.html?$/i, "");
+        if (!format(filename)) continue;
+        expected = filename;
+        expectedFormat = format(expected);
+        namedFilePage = true;
+        break;
+      }
+    }
     if (!expectedFormat) {
       // A bare file ID is also a valid shared link. Only take the filename
       // from a form that identifies that exact file.
@@ -471,6 +487,20 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       return download(target, expectedFormat, sameHost);
     }
     return null;
+  }
+  function createLinkLabel(node) {
+    var label = node.tagName === "input" ? node.attr("value") : node.text();
+    if (/(?:^|\s)download-btn(?:\s|$)/.test(node.attr("class") || "") && node.querySelector('[data-status="disabled"]')) {
+      // DownUp keeps the spinner and the ready caption in the same button.
+      var active = node.querySelectorAll('[data-status="active"]:not([hidden], [aria-hidden="true"])');
+      if (active.length) label = active.map(function(part) { return part.text(); }).join(" ");
+      else return false;
+    }
+    return /^create download link(?:\s*size\s*:\s*\d+(?:[.,]\d+)?\s*(?:bytes?|[kmgt]i?b))?$/i.test(
+      String(label || "").replace(/\s+/g, " ").trim());
+  }
+  function hasCreateLink(doc) {
+    return doc.querySelectorAll('button, input[type="submit"], a[href], [role="button"]').some(createLinkLabel);
   }
   function premiumRequest(doc, base) {
     function unsupported(reason) {
@@ -563,8 +593,11 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       var markers = controls.filter(function(entry) {
         return (entry.node.tagName === "button" || entry.node.tagName === "input") && entry.node.attr("name") === "method_premium";
       });
-      if (!markers.length) continue;
-      if (result || markers.length !== 1) unsupported("lists multiple premium download buttons for this file");
+      var createActions = controls.filter(function(entry) {
+        return controlType(entry.node) === "submit" && createLinkLabel(entry.node);
+      });
+      if (!markers.length && !createActions.length) continue;
+      if (result || markers.length > 1 || createActions.length > 1) unsupported("lists multiple premium download buttons for this file");
       if (formId) {
         var namesThisForm = function(control) { return control.attr("form") === formId; };
         var targeted = explicitOwners.filter(namesThisForm).length;
@@ -573,7 +606,26 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
           unsupported("uses external or ambiguously assigned controls for this premium download");
         }
       }
-      var submit = choosePremiumSubmit(controls, markers[0]);
+      var submit = createActions[0];
+      if (submit) {
+        var marker = markers[0];
+        var extraAction = controls.some(function(entry) {
+          return entry.node.attr("name") === "method_free" ||
+            (entry !== submit && /^(submit|image)$/.test(controlType(entry.node)));
+        });
+        if (extraAction || (marker && marker !== submit &&
+            (marker.disabled || controlType(marker.node) !== "hidden" || ["", "1"].indexOf(marker.node.attr("value") || "") === -1))) {
+          unsupported("does not identify a single premium download action");
+        }
+        var actionName = submit.node.attr("name") || "";
+        var labels = [submit.node.attr("aria-label"), submit.node.attr("title")].join(" ");
+        if (!/^(?:method_premium|btn_download|download|submit)?$/i.test(actionName) ||
+            /\b(buy|purchase|upgrade|subscribe|pay|checkout|confirm)\b/i.test(labels)) {
+          unsupported("does not identify the button as a file download");
+        }
+      } else {
+        submit = choosePremiumSubmit(controls, markers[0]);
+      }
       var button = submit.node;
       if (submit.disabled) unsupported("has disabled the download button for this file");
       if (submit.hidden) unsupported("has hidden the download button for this file");
@@ -596,7 +648,11 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
         var entry = controls[c];
         var control = entry.node;
         var key = control.attr("name");
-        if (!key || entry.disabled) continue;
+        if (entry.disabled) continue;
+        if (!key) {
+          if (entry !== submit && control.attr("required") !== undefined) unsupported("asks for additional input on this premium download");
+          continue;
+        }
         var type = controlType(control);
         if (type === "submit" && entry !== submit) continue;
         if (entry !== submit && (control.tagName !== "input" || type !== "hidden")) {
@@ -609,11 +665,14 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
         }
         fields.push(encodeURIComponent(key) + "=" + encodeURIComponent(value));
       }
-      if (identity.op !== "download1") unsupported("uses an unrecognized operation for this premium download");
-      if (!expectedFormat || (identity.id || "").toLowerCase() !== fileId || fileKey(identity.fname) !== fileKey(expected)) {
+      var createLink = createActions.length === 1;
+      if (identity.op !== "download1" && !(createLink && identity.op === "download2")) unsupported("uses an unrecognized operation for this premium download");
+      var matchingName = identity.fname !== undefined ? fileKey(identity.fname) === fileKey(expected) :
+        createLink && namedFilePage;
+      if (!expectedFormat || (identity.id || "").toLowerCase() !== fileId || !matchingName) {
         unsupported("returned file details that do not match the selected issue");
       }
-      result = { url: target, body: fields.join("&").replace(/%20/g, "+") };
+      result = { url: target, body: fields.join("&").replace(/%20/g, "+"), createLink: createLink, operation: identity.op };
     }
     if (!result && doc.querySelector('form:is(' + disabledAncestors + ') [name="method_premium"]:not(template *)')) {
       unsupported("shows a disabled premium download control");
@@ -621,6 +680,12 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     if (!result && doc.querySelector('form:is(' + hiddenAncestors + ') [name="method_premium"]:not(template *)')) {
       unsupported("shows a hidden premium download control");
     }
+    return result;
+  }
+  function transferForm(request, referer) {
+    var result = download(request.url, expectedFormat, false);
+    result.downloadRequest = { method: "POST", bodyEncoding: "form", body: request.body };
+    result.headers = { Referer: referer };
     return result;
   }
   async function hasDownUpSession(doc, url) {
@@ -647,11 +712,14 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       checkAccountPage(doc);
       var existing = attachmentFromHtml(doc, initial.url, true);
       if (existing) return existing;
-      if (doc.querySelector('[name="method_premium"], [name="method_free"]')) {
+      var createLink = hasCreateLink(doc);
+      if (createLink || doc.querySelector('[name="method_premium"], [name="method_free"]')) {
         if (!(await hasDownUpSession(doc, initial.url))) throw new Error("DownUp did not recognize a signed-in account for this file. Open Sign in to DownUp in the extension settings, then retry.");
-        if (!doc.querySelector('[name="method_premium"]')) throw new Error("DownUp offered only a free download for this file. Check premium access for this issue in your DownUp account.");
+        if (!createLink && !doc.querySelector('[name="method_premium"]')) throw new Error("DownUp offered only a free download for this file. Check premium access for this issue in your DownUp account.");
         var request = premiumRequest(doc, initial.url);
+        if (!request && createLink) throw new Error("DownUp shows Create download link, but it did not supply a supported file link or download form for that button.");
         if (!request) throw new Error("Cinder could not read the premium download form for this issue. No download request was submitted.");
+        if (request.createLink) return transferForm(request, initial.url);
         if (typeof cinder.fetchBrowser !== "function") throw new Error("This version of Cinder cannot submit the DownUp download form.");
         // Submit the enabled button once. Never retry a quota-bearing POST, even on timeout.
         var issued;
@@ -668,6 +736,10 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
           checkAccountPage(receipt);
           var file = attachmentFromHtml(receipt, issued.url || request.url, !!issued.url);
           if (file) return file;
+          if (issued.url && hasCreateLink(receipt) && await hasDownUpSession(receipt, issued.url)) {
+            var finalRequest = premiumRequest(receipt, issued.url);
+            if (finalRequest && finalRequest.createLink && finalRequest.operation === "download2") return transferForm(finalRequest, issued.url);
+          }
         }
         throw new Error("Cinder requested this issue once. DownUp did not return a file link Cinder could use. Check the issue in your DownUp account.");
       }
