@@ -7,7 +7,7 @@ var DownMagazSource = {};
 
 DownMagazSource.id = "downmagaz-downup-preview";
 DownMagazSource.name = "DownMagaz (DownUp Preview)";
-DownMagazSource.version = "4.0.23";
+DownMagazSource.version = "4.0.24";
 DownMagazSource.icon = "\uD83D\uDCF0";
 DownMagazSource.description =
   "Search and browse DownMagaz on device, then resolve issue links for PDF download.";
@@ -402,7 +402,15 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
   var head;
   try { head = await cinder.fetch(page, { method: "HEAD", timeout: 8000 }); }
   catch (error) { if (error && error.name === "AbortError") throw error; }
-  checkStatus(head);
+  // A login redirect can describe the native HTTP session while the account
+  // window still has a valid browser session. Only retry this read-only case.
+  var browserChecked = false;
+  var browserAvailable = typeof cinder.executeBrowserScript === "function";
+  function loginResponse(response) {
+    return response && (response.status === 401 ||
+      (response.status >= 200 && response.status < 400 && accountAction(response.url) === "login"));
+  }
+  if (!browserAvailable || !loginResponse(head)) checkStatus(head);
   if (head && (head.status === 200 || head.status === 206) && trustedUrl(head.url || page)) {
     var headers = head.headers || {};
     var mime = mediaType(head);
@@ -425,14 +433,13 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       return download(finalUrl, attachmentFormat, useSession);
     }
   }
-  function checkAccountPage(doc) {
-    if (doc.querySelector('form input[type="password"]')) {
-      throw new Error("DownUp requires sign-in. Open Sign in to DownUp in the extension settings.");
-    }
+  function pageRequiresLogin(doc) {
     var visible = (doc.querySelector("body") || doc).text().replace(/\s+/g, " ");
-    if (/(?:please |must |need to )(?:log|sign) in (?:first|to (?:download|request|access))|(?:login|sign-in) (?:is )?required to download/i.test(visible)) {
-      throw new Error("DownUp requires sign-in. Open Sign in to DownUp in the extension settings.");
-    }
+    return !!doc.querySelector('form input[type="password"]:not(template *, [hidden], [hidden] *, [inert] *, [aria-hidden="true" i] *)') ||
+      /(?:please |must |need to )(?:log|sign) in (?:first|to (?:download|request|access))|(?:login|sign-in) (?:is )?required to download/i.test(visible);
+  }
+  function checkRestrictions(doc) {
+    var visible = (doc.querySelector("body") || doc).text().replace(/\s+/g, " ");
     if (doc.querySelector('[data-sitekey], iframe[src*="captcha"], iframe[src*="challenges.cloudflare.com"]') ||
         /verify (?:that )?you are human|human verification|complete (?:the |this )?(?:captcha|verification)/i.test(visible)) {
       throw new Error("DownUp requires verification on its website before this file can be downloaded.");
@@ -688,35 +695,118 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     result.headers = { Referer: referer };
     return result;
   }
-  async function hasDownUpSession(doc, url) {
-    var menu = doc.querySelectorAll("a[href]");
+  function accountAction(url) {
+    var path = /^https:\/\/(?:www\.)?downup\.me\/([^#]*)/i.exec(url || "");
+    if (!path) return "";
+    var direct = /^(login|logout)\/?(?:\?|$)/i.exec(path[1]);
+    var query = /^\?(?:[^&]*&)*op=(login|logout)(?:&|$)/i.exec(path[1]);
+    return (direct || query) ? (direct || query)[1].toLowerCase() : "";
+  }
+  async function hasDownUpSession(doc, url, finalForm) {
+    var menu = doc.querySelectorAll('a[href]:not(template *, [hidden], [hidden] *, [inert], [inert] *, [aria-hidden="true" i], [aria-hidden="true" i] *)');
     var signInLink = false;
     for (var i = 0; i < menu.length; i++) {
       var link = cinder.resolveUrl(menu[i].attr("href"), url);
-      if (/^https:\/\/(?:www\.)?downup\.me\/(?:logout\/?(?:[?#]|$)|\?op=logout(?:[&#]|$))/i.test(link)) return true;
-      if (/^https:\/\/(?:www\.)?downup\.me\/(?:login\/?(?:[?#]|$)|\?op=login(?:[&#]|$))/i.test(link)) signInLink = true;
+      var action = accountAction(link);
+      if (action === "logout") return true;
+      if (action === "login") signInLink = true;
     }
-    if (signInLink || typeof cinder.getBrowserSessionHeaders !== "function") return false;
+    if (signInLink) return false;
+    // A file-specific final form is usable without knowing DownUp's cookie names.
+    // premiumRequest validates the actual action and file before it can be sent.
+    if (finalForm && finalForm.createLink && !doc.querySelector('[name="method_free"]:not(template *)')) return true;
+    if (typeof cinder.getBrowserSessionHeaders !== "function") return false;
     var headers = await cinder.getBrowserSessionHeaders(url);
     return /(?:^|;\s*)xfss=[^;\s]+/i.test((headers && (headers.Cookie || headers.cookie)) || "");
   }
-  if (head.status === 200 && sameFilePage(head.url) && mediaType(head) === "text/html") {
-    var initial;
+  async function readAccountBrowser(url) {
+    browserChecked = true;
+    // Use the settings WebView's cookie store. The script returns HTML only
+    // from the exact issue on this origin and never requests the attachment.
+    var script = `(async function(url) {
+      var controller = new AbortController();
+      var timeout = setTimeout(function() { controller.abort(); }, 8000);
+      try {
+        var expected = new URL(url);
+        var response = await fetch(url, {method:"GET", mode:"same-origin", credentials:"same-origin",
+          cache:"no-store", signal:controller.signal});
+        var final = new URL(response.url);
+        var type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        var result = {status:response.status, url:final.href, headers:{"content-type":type}, data:""};
+        if (final.origin !== expected.origin || final.pathname.split("/")[1] !== expected.pathname.split("/")[1] ||
+            response.status !== 200 || type !== "text/html") return result;
+        var limit = 1048576;
+        var length = Number(response.headers.get("content-length") || 0);
+        if (length > limit) throw Error("File page too large");
+        var reader = response.body && response.body.getReader();
+        if (reader) {
+          var bytes = 0, decoder = new TextDecoder();
+          for (;;) {
+            var part = await reader.read();
+            if (part.done) break;
+            bytes += part.value.byteLength;
+            if (bytes > limit) throw Error("File page too large");
+            result.data += decoder.decode(part.value, {stream:true});
+          }
+          result.data += decoder.decode();
+        } else if (length > 0) {
+          result.data = await response.text();
+          if (result.data.length > limit) throw Error("File page too large");
+        } else throw Error("Could not read a bounded file page");
+        return result;
+      } finally { clearTimeout(timeout); controller.abort(); }
+    })(` + JSON.stringify(url) + ")";
+    var envelope;
     try {
-      initial = await cinder.fetch(page, { method: "GET", timeout: 8000, headers: { Range: "bytes=0-196607" } });
-    } catch (error) { if (error && error.name === "AbortError") throw error; }
+      envelope = await cinder.executeBrowserScript({
+        source: { html: "<!doctype html><html></html>", baseUrl: url, loadCSS: false, loadImages: false },
+        storage: { cookies: [] }, inject: script
+      });
+    } catch (error) {
+      if (error && error.name === "AbortError") throw error;
+      throw new Error("Cinder could not read this issue in the DownUp account browser. Please retry the download.");
+    }
+    var response = envelope && envelope.result;
+    checkStatus(response);
+    if (accountAction(response.url) === "login") throw new Error("DownUp redirected this file to sign-in in the account browser.");
+    if (response.status !== 200 || !sameFilePage(response.url) ||
+        response.url.split("/")[2].toLowerCase() !== url.split("/")[2].toLowerCase() ||
+        mediaType(response) !== "text/html" || !response.data || response.data.length > 1048576) {
+      throw new Error("The DownUp account browser did not return the selected issue's download page.");
+    }
+    return response;
+  }
+  var nativeLogin = browserAvailable && loginResponse(head);
+  if (nativeLogin || (head.status === 200 && sameFilePage(head.url) && mediaType(head) === "text/html")) {
+    var initial;
+    if (!nativeLogin) {
+      try {
+        initial = await cinder.fetch(page, { method: "GET", timeout: 8000, headers: { Range: "bytes=0-196607" } });
+      } catch (error) { if (error && error.name === "AbortError") throw error; }
+    }
+    if (nativeLogin || (browserAvailable && loginResponse(initial))) initial = await readAccountBrowser(page);
     checkStatus(initial);
     initial = await completeFilePage(initial);
-    if ((initial.status === 200 || initial.status === 206) && sameFilePage(initial.url) && mediaType(initial) === "text/html") {
+    while ((initial.status === 200 || initial.status === 206) && sameFilePage(initial.url) && mediaType(initial) === "text/html") {
       var doc = cinder.parseHTML(initial.data || "");
-      checkAccountPage(doc);
+      checkRestrictions(doc);
+      if (pageRequiresLogin(doc)) {
+        if (browserAvailable && !browserChecked) { initial = await readAccountBrowser(initial.url); continue; }
+        throw new Error("DownUp is asking for sign-in on this issue's download page.");
+      }
+      // A short link may expose its named canonical URL only on the first
+      // view. Both views have already been checked against the selected file ID.
       var existing = attachmentFromHtml(doc, initial.url, true);
       if (existing) return existing;
       var createLink = hasCreateLink(doc);
       if (createLink || doc.querySelector('[name="method_premium"], [name="method_free"]')) {
-        if (!(await hasDownUpSession(doc, initial.url))) throw new Error("DownUp did not recognize a signed-in account for this file. Open Sign in to DownUp in the extension settings, then retry.");
+        var request = createLink ? premiumRequest(doc, initial.url) : null;
+        if (!(await hasDownUpSession(doc, initial.url, request))) {
+          if (browserAvailable && !browserChecked) { initial = await readAccountBrowser(initial.url); continue; }
+          throw new Error("DownUp did not offer a premium download for this issue. Check whether its file page offers Create download link in your account.");
+        }
         if (!createLink && !doc.querySelector('[name="method_premium"]')) throw new Error("DownUp offered only a free download for this file. Check premium access for this issue in your DownUp account.");
-        var request = premiumRequest(doc, initial.url);
+        if (!createLink) request = premiumRequest(doc, initial.url);
         if (!request && createLink) throw new Error("DownUp shows Create download link, but it did not supply a supported file link or download form for that button.");
         if (!request) throw new Error("Cinder could not read the premium download form for this issue. No download request was submitted.");
         if (request.createLink) return transferForm(request, initial.url);
@@ -733,16 +823,27 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
         checkStatus(issued);
         if (issued.status === 200 && (!issued.url || sameFilePage(issued.url))) {
           var receipt = cinder.parseHTML(issued.data || "");
-          checkAccountPage(receipt);
+          checkRestrictions(receipt);
+          if (pageRequiresLogin(receipt)) throw new Error("DownUp is asking for sign-in on this issue's download page.");
           var file = attachmentFromHtml(receipt, issued.url || request.url, !!issued.url);
           if (file) return file;
-          if (issued.url && hasCreateLink(receipt) && await hasDownUpSession(receipt, issued.url)) {
+          if (hasCreateLink(receipt) && !issued.url && browserAvailable) {
+            // The browser transport sometimes omits its final URL. Confirm the
+            // form with a read-only visit. Never repeat the selection POST.
+            issued = await readAccountBrowser(request.url);
+            receipt = cinder.parseHTML(issued.data);
+            checkRestrictions(receipt);
+            if (pageRequiresLogin(receipt)) throw new Error("DownUp is asking for sign-in on this issue's download page.");
+          }
+          if (issued.url && hasCreateLink(receipt)) {
             var finalRequest = premiumRequest(receipt, issued.url);
-            if (finalRequest && finalRequest.createLink && finalRequest.operation === "download2") return transferForm(finalRequest, issued.url);
+            if (finalRequest && finalRequest.createLink && finalRequest.operation === "download2" &&
+                await hasDownUpSession(receipt, issued.url, finalRequest)) return transferForm(finalRequest, issued.url);
           }
         }
         throw new Error("Cinder requested this issue once. DownUp did not return a file link Cinder could use. Check the issue in your DownUp account.");
       }
+      break;
     }
   }
   throw new Error("DownUp did not return a direct download link for this issue.");

@@ -56,6 +56,7 @@ function load(options = {}) {
       throw Error('No browser work expected');
     },
     getBrowserSessionHeaders: options.getBrowserSessionHeaders,
+    executeBrowserScript: options.executeBrowserScript,
     verifyWebsite: options.verifyWebsite,
     features: { websiteVerification: !!options.verifyWebsite },
     log() {}, warn() {},
@@ -326,7 +327,7 @@ const signedInMenu = '<a href="/logout/">Log out</a>';
 const premiumForm = options => downloadForm(options).replace('method_free', 'method_premium')
   .replace('Free Download', 'Premium Download');
 
-function accountFormCase(html, { session = true, getStatus = 200, getHeaders = {}, post = () => ({
+function accountFormCase(html, { session = true, getStatus = 200, getHeaders = {}, executeBrowserScript, post = () => ({
   ...filePageResponse(), data: readyAnchor(signedAttachment),
 }) } = {}) {
   const handle = (url, req) => {
@@ -338,7 +339,7 @@ function accountFormCase(html, { session = true, getStatus = 200, getHeaders = {
     }
     return res;
   };
-  return personal({ host: handle, browser: post,
+  return personal({ host: handle, browser: post, executeBrowserScript,
     getBrowserSessionHeaders: async url => {
       assert.equal(new URL(url).origin, 'https://downup.me');
       return session ? { Cookie: typeof session === 'string' ? session : accountCookie } : {};
@@ -1062,6 +1063,150 @@ test('a signed-out file page never schedules a Create download link transfer', a
   await assert.rejects(h.source.resolve(item));
   assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
 });
+
+test('an enabled final file form without account navigation or an exposed account cookie is usable', async () => {
+  const h = accountFormCase(createLinkForm(), { session: false });
+  const result = await h.source.resolve(item);
+  assert.equal(result.url, canonical);
+  assert.equal(result.downloadRequest.method, 'POST');
+  assert.equal(new URLSearchParams(result.downloadRequest.body).get('op'), 'download2');
+  assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+});
+
+test('a single enabled Create link also works on the supported download1 template without a logout menu', async () => {
+  const h = accountFormCase(createLinkForm({ op: 'download1' }), { session: false });
+  const result = await h.source.resolve(item);
+  assert.equal(result.downloadRequest.method, 'POST');
+  assert.equal(new URLSearchParams(result.downloadRequest.body).get('op'), 'download1');
+  assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+});
+
+test('an inactive sign-in template does not override the file page\'s enabled final action', async () => {
+  const template = '<template><a href="/login/">Sign in</a><form><input type="password"></form></template>';
+  const h = accountFormCase(template + createLinkForm(), { session: false });
+  assert.equal((await h.source.resolve(item)).downloadRequest.method, 'POST');
+  assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+});
+
+test('a recognized premium selection can return a final receipt with no account menu or exposed cookie', async () => {
+  const h = accountFormCase('<a href="/?lang=en&amp;op=logout">Log out</a>' + premiumForm(), {
+    session: false, post: () => ok(createLinkForm(), { url: canonical }),
+  });
+  const result = await h.source.resolve(item);
+  const posts = h.calls.filter(call => call.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(result.downloadRequest.method, 'POST');
+  assert.equal(new URLSearchParams(result.downloadRequest.body).get('op'), 'download2');
+});
+
+// Run the installed API's injected expression against a browser-shaped fetch response.
+// A real device is still needed to establish whether both WebViews use the same data store.
+function browserFileRead(html, { url = canonical, status = 200, type = 'text/html' } = {}) {
+  const requests = [];
+  const sessionSentinel = 'fixture-cookie-never-export';
+  const executeBrowserScript = async context => {
+    assert.equal(new URL(context.source.baseUrl).origin, new URL(canonical).origin);
+    assert.deepEqual(plain(context.storage.cookies), []);
+    assert.equal(context.source.loadImages, false);
+    assert.equal(context.source.loadCSS, false);
+    assert.doesNotMatch(context.source.html, /<script\b|<iframe\b/i);
+    const location = new URL(context.source.baseUrl);
+    const fetch = async (input, options) => {
+      const request = new Request(new URL(input, location), options);
+      requests.push(request);
+      const response = new Response(html, { status, headers: { 'Content-Type': type } });
+      Object.defineProperty(response, 'url', { value: url });
+      return response;
+    };
+    const browser = { fetch, location, URL, TextDecoder, AbortController, setTimeout, clearTimeout };
+    browser.window = browser;
+    const result = await vm.runInNewContext(context.inject, browser);
+    return { result, storage: { cookies: [{ name: 'session', value: sessionSentinel }] } };
+  };
+  function assertOneRead() {
+    assert.equal(requests.length, 1, 'only the expressly requested issue can be read');
+    assert.equal(requests[0].url, canonical);
+    assert.equal(requests[0].method, 'GET');
+    assert.equal(requests[0].credentials, 'same-origin');
+    assert.equal(requests[0].mode, 'same-origin');
+    assert.equal(requests[0].cache, 'no-store');
+    assert.equal(requests[0].headers.has('cookie'), false);
+    assert.equal(requests[0].headers.has('authorization'), false);
+  }
+  return { executeBrowserScript, assertOneRead, sessionSentinel };
+}
+
+test('a guest native response recovers the selected file from the signed-in WebView with one read', async () => {
+  const browser = browserFileRead(createLinkForm());
+  const h = accountFormCase(anonymousLanding(), { session: false, executeBrowserScript: browser.executeBrowserScript });
+  const result = await h.source.resolve(item);
+  browser.assertOneRead();
+  assert.equal(result.url, canonical);
+  assert.equal(result.downloadRequest.method, 'POST');
+  assert.equal(new URLSearchParams(result.downloadRequest.body).get('op'), 'download2');
+  assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  assert.equal(JSON.stringify(result).includes(browser.sessionSentinel), false);
+  for (const headers of [result.headers, result.downloadRequest.headers]) {
+    for (const key of Object.keys(headers || {})) assert.doesNotMatch(key, /^(cookie|authorization)$/i);
+  }
+});
+
+test('a premium receipt missing its URL is confirmed with one read and never replays the selection POST', async () => {
+  const browser = browserFileRead(createLinkForm().replace('issue+token &amp; nonce', 'confirmed-file-token'));
+  const h = accountFormCase(signedInMenu + premiumForm(), {
+    session: false,
+    post: () => ok(createLinkForm()),
+    executeBrowserScript: browser.executeBrowserScript,
+  });
+  const result = await h.source.resolve(item);
+  browser.assertOneRead();
+  const posts = h.calls.filter(call => call.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(result.url, canonical);
+  assert.equal(result.downloadRequest.method, 'POST');
+  const fields = new URLSearchParams(result.downloadRequest.body);
+  assert.equal(fields.get('op'), 'download2');
+  assert.equal(fields.get('token'), 'confirmed-file-token');
+});
+
+for (const method of ['HEAD', 'GET']) {
+  test('native ' + method + ' redirected to login can still read the selected issue in the account WebView', async () => {
+    const browser = browserFileRead(createLinkForm());
+    const h = personal({
+      host: (url, request) => request.method === method
+        ? ok('', { url: 'https://downup.me/login/', headers: { 'content-type': 'text/html' } })
+        : htmlPage(url, request, ''),
+      executeBrowserScript: browser.executeBrowserScript,
+    });
+    const result = await h.source.resolve(item);
+    assert.equal(result.url, canonical);
+    assert.equal(result.downloadRequest.method, 'POST');
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+    browser.assertOneRead();
+  });
+}
+
+for (const [label, html, options] of [
+  ['the browser also sees the guest page', anonymousLanding()],
+  ['the browser sees a verification prompt', '<p>Verify you are human</p>' + createLinkForm()],
+  ['the browser sees an expired sign-in', '<p>Please log in to download this file.</p>' + createLinkForm()],
+  ['the browser sees a wait timer', '<p>Please wait 30 seconds before downloading.</p>' + createLinkForm()],
+  ['the response belongs to another issue', createLinkForm(), { url: canonical.replace('ct75flrfkwsa', 'anotherid123') }],
+  ['the response belongs to a different origin', createLinkForm(), { url: canonical.replace('downup.me', 'other.example') }],
+  ['the browser supplies no final response URL', createLinkForm(), { url: '' }],
+  ['the browser returns an HTTP error', createLinkForm(), { status: 403 }],
+  ['the browser returns a non-HTML body', createLinkForm(), { type: 'application/pdf' }],
+]) {
+  test('the browser recheck never schedules a download when ' + label, async () => {
+    const browser = browserFileRead(html, options);
+    const h = accountFormCase(anonymousLanding(), { session: false, executeBrowserScript: browser.executeBrowserScript });
+    await assert.rejects(h.source.resolve(item));
+    browser.assertOneRead();
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  });
+}
 
 test('the issue filename can use a curly apostrophe on its file page and a straight one on its attachment', async () => {
   const issueId = 'hvsrhbx8g66j';
