@@ -397,6 +397,42 @@ test('submitted account, CSRF and referer fields preserve HTML and URL form enco
   assert.deepEqual(submission.getAll('referer'), ['https://downup.me/?a=1&b=two+words']);
 });
 
+test('controls owned by another form do not interfere with the signed download', async () => {
+  const form = premiumForm().replace('<form ', '<form id="issue" ')
+    .replace('<button ', '<input form="search" type="hidden" name="tracking" value="unrelated">'
+      + '<button form="search" name="method_premium" value="wrong">Other</button><button form="issue" ');
+  const h = accountFormCase(signedInMenu + form + '<form id="search"></form><button form="search">Search</button>');
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  const posts = h.calls.filter(c => c.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(new URLSearchParams(posts[0].request.body).has('tracking'), false);
+});
+
+for (const [label, markup, message] of [
+  ['an external submitter targeting the download',
+    premiumForm().replace('<form ', '<form id="issue" ') + '<button form="issue" name="method_premium">Download</button>',
+    /external|ambiguously assigned/i],
+  ['an external input targeting the download',
+    premiumForm().replace('<form ', '<form id="issue" ') + '<input form="issue" type="hidden" name="token">',
+    /external|ambiguously assigned/i],
+  ['an ambiguous form ID used by a control',
+    '<div id="issue"></div>' + premiumForm().replace('<form ', '<form id="issue" ').replace('<button ', '<button form="issue" '),
+    /ambiguously assigned/i],
+  ['a disabled ancestor fieldset', '<fieldset disabled>' + premiumForm() + '</fieldset>', /disabled/i],
+  ['a control disabled for accessibility', premiumForm().replace('<button ', '<button aria-disabled="TRUE" '), /disabled/i],
+  ['a duplicate premium button', premiumForm() + premiumForm(), /multiple premium download buttons/i],
+  ['a different file ID', premiumForm({id: '123456789abc'}), /file details.*do not match/i],
+  ['a different form operation', premiumForm({op: 'not-download'}), /unrecognized operation/i],
+  ['a different form destination', premiumForm({action: 'https://other.example/'}), /different destination/i],
+]) {
+  test('no submission for ' + label, async () => {
+    const h = accountFormCase(signedInMenu + markup);
+    await assert.rejects(h.source.resolve(item), message);
+    assert.equal(h.calls.filter(c => c.request.method === 'POST').length, 0);
+  });
+}
+
 function anonymousLanding() {
   const withGuestFields = form => form.replace('<button ', '<input type="hidden" name="usr_login" value="">'
     + '<input type="hidden" name="referer" value=""><button ');
@@ -436,11 +472,59 @@ for (const [label, html, session] of [
   });
 }
 
-test('a partial page cannot authorize submission when the remaining controls are unknown', async () => {
-  const h = accountFormCase(premiumForm(), {getStatus: 206, getHeaders: {'content-range': 'bytes 0-196607/300000'}});
-  await assert.rejects(h.source.resolve(item));
-  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET']);
-});
+function partialFilePage(retry, firstRange = 'bytes 0-196607/300000') {
+  const earlyLink = readyAnchor(signedAttachment);
+  return personal({
+    host: (url, req) => {
+      assert.equal(url, canonical);
+      if (req.method === 'HEAD') return filePageResponse();
+      assert.equal(req.method, 'GET');
+      if (req.headers.Range === 'bytes=0-196607') {
+        return {...filePageResponse(), status: 206, data: earlyLink.padEnd(196608),
+          headers: {'Content-Type': 'text/html', 'Content-Range': firstRange}};
+      }
+      assert.equal(req.headers.Range, 'bytes=0-299999');
+      return retry;
+    },
+    browser: () => ({...filePageResponse(), data: readyAnchor(signedAttachment)}),
+    getBrowserSessionHeaders: async () => ({Cookie: accountCookie}),
+  });
+}
+
+for (const status of [200, 206]) {
+  test('reads the complete download form before submitting it once for HTTP ' + status, async () => {
+    const data = (signedInMenu + premiumForm()).padStart(300000);
+    const headers = {'content-type': 'text/html'};
+    if (status === 206) headers['content-range'] = 'bytes 0-299999/300000';
+    const h = partialFilePage({...filePageResponse(), status, data, headers});
+    assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+    assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET', 'GET', 'POST']);
+  });
+}
+
+const completeRange = {'content-type': 'text/html', 'content-range': 'bytes 0-299999/300000'};
+for (const [label, override, error] of [
+  ['still partial', {headers: {...completeRange, 'content-range': 'bytes 0-196607/300000'}}, /incomplete/i],
+  ['different total', {headers: {...completeRange, 'content-range': 'bytes 0-229999/230000'}}, /incomplete/i],
+  ['a different file page', {url: canonical.replace('ct75flrfkwsa', '123456789abc')}, /incomplete/i],
+  ['binary', {headers: {...completeRange, 'content-type': 'application/pdf'}}, /incomplete/i],
+  ['rate limited', {status: 429}, /limit/i],
+  ['a human check after the early link', {data: readyAnchor(signedAttachment) + '<div data-sitekey="fixture"></div>'}, /verification/i],
+]) {
+  test('does not use links or forms from an incomplete page if its reread is ' + label, async () => {
+    const h = partialFilePage({...filePageResponse(), status: 206, headers: completeRange, data: readyAnchor(signedAttachment), ...override});
+    await assert.rejects(h.source.resolve(item), error);
+    assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET', 'GET']);
+  });
+}
+
+for (const range of ['bytes 0-196607/*', 'bytes 1-196607/300000', 'bytes 0-196607/1048577', 'bytes 0-196607/20']) {
+  test('does not reread or act on a partial page with an unusable range ' + range, async () => {
+    const h = partialFilePage(undefined, range);
+    await assert.rejects(h.source.resolve(item), /incomplete/i);
+    assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET']);
+  });
+}
 
 for (const [label, post] of [
   ['transport timeout', () => { throw new Error('timed out'); }],
