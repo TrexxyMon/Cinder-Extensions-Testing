@@ -4,7 +4,7 @@ const http = require('node:http');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const { test } = require('node:test');
+const { test, afterEach } = require('node:test');
 
 const root = path.resolve(__dirname, '..');
 const app = process.env.CINDER_APP || [path.resolve(root, '../cinder'), path.resolve(root, '../..')]
@@ -282,8 +282,20 @@ function htmlPage(url, request, html = downloadForm()) {
   if (request.method === 'GET') result.data = html;
   return result;
 }
+// Every direct-mode resolve below uses the same guard, including failures.
+// Count the call even if downstream code catches the assertion.
+let downloadWindowRequests = 0;
+afterEach(() => {
+  const count = downloadWindowRequests;
+  downloadWindowRequests = 0;
+  assert.equal(count, 0, 'tapping Download must never open the verification window');
+});
 const personal = (options = {}) => load({
   store: preference('downup'), links: [canonical], ...options,
+  verifyWebsite: async () => {
+    downloadWindowRequests++;
+    assert.fail('unexpected interactive verification');
+  },
 });
 
 function assertPersonalDownload(result, expectedUrl) {
@@ -304,6 +316,18 @@ function assertPersonalDownload(result, expectedUrl) {
   }
 }
 
+test('HEAD redirected to the exact issue on the DownUp file host uses the returned file URL once', async () => {
+  const h = personal({host: () => pdfResponse(signedAttachment)});
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [[canonical, 'HEAD']]);
+});
+
+test('HEAD redirected to a different named PDF on the DownUp file host cannot queue it', async () => {
+  const h = personal({host: () => pdfResponse('https://files.downup.me/files/Other.pdf')});
+  await assert.rejects(h.source.resolve(item), /direct download link/i);
+  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD']);
+});
+
 test('DownUp credentials are entered on its own HTTPS sign-in page in Cinder', () => {
   const settings = personal().source.getSettings();
   assert.ok(settings.some(s => s.type === 'webview' && s.url === 'https://downup.me/login/'));
@@ -321,26 +345,11 @@ test('a DownUp shortcut with an account-served PDF queues a direct browser downl
   assert.deepEqual(h.calls.map(c => c.url), [page, shortcut, canonical]);
 });
 
-test('a user-issued DownUp anchor for this issue goes directly to Cinder without a debrid provider', async () => {
-  let verified = 0;
-  const h = personal({host: (url, req) => {
-    if (url === canonical) return htmlPage(url, req);
-    assert.equal(req.method, 'HEAD');
-    assert.equal(url, signedAttachment);
-    return pdfResponse(url);
-  }, verifyWebsite: async (url, criteria) => {
-    assert.equal(url, canonical);
-    assert.equal(typeof criteria.successSelector, 'string');
-    assert.ok(parser.exports.parseHTML(readyAnchor(signedAttachment)).querySelector(criteria.successSelector),
-      'the in-app window must be able to detect the user-issued link');
-    assert.equal(parser.exports.parseHTML(downloadForm()).querySelector(criteria.successSelector), null,
-      'the ordinary file page must wait for the reader to request their file');
-    assert.equal(parser.exports.parseHTML('<a download="Guide.pdf" href="/docs/Guide.pdf">Help</a>').querySelector(criteria.successSelector), null);
-    verified++;
-    return ok(readyAnchor(signedAttachment), {url: canonical});
-  }});
-  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
-  assert.equal(verified, 1);
+test('a ready attachment on the first-party host retains its session for the actual download', async () => {
+  const attachment = 'https://downup.me/d/example/' + attachmentName;
+  const h = personal({host: (url, req) => htmlPage(url, req, readyAnchor(attachment))});
+  assertPersonalDownload(await h.source.resolve(item), attachment);
+  assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [[canonical, 'HEAD'], [canonical, 'GET']]);
 });
 
 test('an existing session with a ready link skips the file window and leaves the transfer for the downloader', async () => {
@@ -349,41 +358,73 @@ test('an existing session with a ready link skips the file window and leaves the
   assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [[canonical, 'HEAD'], [canonical, 'GET']]);
 });
 
-for (const status of [401, 429]) {
-  test('HTTP ' + status + ' stops account resolution without opening a window or retrying', async () => {
-    let prompts = 0;
-    const h = personal({host: () => ({...filePageResponse(), status}), verifyWebsite: async () => {
-      prompts++;
-      return ok(readyAnchor(signedAttachment), {url: canonical});
-    }});
-    await assert.rejects(h.source.resolve(item));
-    assert.equal(prompts, 0);
+test('www and filename encoding redirects preserve the issue ID and resolve relative attachments on the final host', async () => {
+  const finalPage = formCanonical.replace('://downup.me/', '://www.downup.me/');
+  const relative = '/d/example/' + attachmentName;
+  const h = personal({host: (url, req) => ({...htmlPage(url, req, readyAnchor(relative)), url: finalPage})});
+  const result = await h.source.resolve(item);
+  assert.equal(result.url, new URL(relative, finalPage).href);
+  assert.equal(result.downloadRequest?.useBrowser, true, 'relative attachment should retain the first-party session');
+  assert.equal(result.fileName, 'Commando - No. 6000.pdf');
+  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET']);
+});
+
+const wrongIdPage = canonical.replace('ct75flrfkwsa', '123456789abc');
+for (const [stage, methods] of [['HEAD', ['HEAD']], ['GET', ['HEAD', 'GET']]]) {
+  test('a different file ID after ' + stage + ' cannot authorize a matching filename', async () => {
+    const h = personal({host: (url, req) => ({
+      ...htmlPage(url, req, readyAnchor(signedAttachment)), url: req.method === stage ? wrongIdPage : canonical,
+    })});
+    await assert.rejects(h.source.resolve(item), /file|issue|link/i);
+    assert.deepEqual(h.calls.slice(1).map(c => c.request.method), methods);
+  });
+}
+
+test('a different issue page declaring the right PDF filename and MIME type cannot pass the HEAD check', async () => {
+  const h = personal({host: () => ok('', {
+    url: wrongIdPage, headers: {'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="' + attachmentName + '"'},
+  })});
+  await assert.rejects(h.source.resolve(item), /file|issue|link/i);
+  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD']);
+});
+
+test('a redirect to the DownUp login gives the sign-in action without another request', async () => {
+  const h = personal({host: () => ({...filePageResponse(), url: 'https://downup.me/login/?from=file'})});
+  await assert.rejects(h.source.resolve(item), /sign[ -]?in|log[ -]?in/i);
+  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD']);
+});
+
+for (const [status, message] of [
+  [401, /sign[ -]?in|log[ -]?in/i],
+  [403, /403|forbidden|denied|blocked|verification/i],
+  [429, /limit|quota|wait/i],
+  [509, /limit|quota|wait/i],
+]) {
+  test('HTTP ' + status + ' reports the denial after HEAD without another request', async () => {
+    const h = personal({host: () => ({...filePageResponse(), status})});
+    await assert.rejects(h.source.resolve(item), message);
     assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD']);
   });
 }
 
-test('when HEAD is forbidden, the account route can use the user-visible file page', async () => {
-  let prompts = 0;
-  const h = personal({host: () => ({...filePageResponse(), status: 403}), verifyWebsite: async () => {
-    prompts++;
-    return ok(readyAnchor(signedAttachment), {url: canonical});
-  }});
-  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
-  assert.equal(prompts, 1);
+test('HTTP 403 on a previously allowed file page stops on the first failed GET', async () => {
+  const h = personal({host: (url, req) => req.method === 'HEAD'
+    ? filePageResponse()
+    : {...filePageResponse(), status: 403}});
+  await assert.rejects(h.source.resolve(item), /403|forbidden|denied|blocked|verification/i);
+  assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [[canonical, 'HEAD'], [canonical, 'GET']]);
+});
+
+test('cancelling during the account HEAD check stops immediately', async () => {
+  const h = personal({host: () => { throw Object.assign(new Error('Cancelled'), {name: 'AbortError'}); }});
+  await assert.rejects(h.source.resolve(item), /cancel/i);
   assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD']);
 });
 
-test('cancelling during the account HEAD check stops before opening a file window', async () => {
-  let prompts = 0;
-  const h = personal({host: () => { throw Object.assign(new Error('Cancelled'), {name: 'AbortError'}); },
-    verifyWebsite: async () => { prompts++; return ok(readyAnchor(signedAttachment), {url: canonical}); }});
-  await assert.rejects(h.source.resolve(item), /cancel/i);
-  assert.equal(prompts, 0);
-});
-
-for (const [label, html] of [
-  ['a login form', '<form action="/login/"><input name="password" type="password"></form>'],
-  ['the premium submit button before the user completes it', downloadForm().replace('method_free', 'method_premium')],
+for (const [label, html, message] of [
+  ['a login form', '<form action="/login/"><input name="password" type="password"></form>', /sign[ -]?in|log[ -]?in/i],
+  ['the premium submit button', downloadForm().replace('method_free', 'method_premium'), /premium|direct (?:file|download|link)|requires interaction|website|debrid/i],
+  ['a page without file links', '<p>No files</p>', /file|link|attachment/i],
   ['a lookalike host', readyAnchor(signedAttachment.replace('files.downup.me', 'files.downup.me.example'))],
   ['an insecure link', readyAnchor(signedAttachment.replace('https:', 'http:'))],
   ['a URL with embedded account data', readyAnchor(signedAttachment.replace('files.downup.me', 'user:secret@files.downup.me'))],
@@ -391,25 +432,12 @@ for (const [label, html] of [
   ['a different file disguised with the expected download name', readyAnchor(signedAttachment.replace(attachmentName, 'Other.pdf'))],
   ['the same HTML file page', readyAnchor(canonical)],
 ]) {
-  test('a DownUp account download rejects ' + label, async () => {
-    let prompts = 0;
-    const h = personal({host: (url, req) => htmlPage(url, req, html),
-      verifyWebsite: async () => { prompts++; return ok(html, {url: canonical}); }});
-    await assert.rejects(h.source.resolve(item));
-    assert.equal(prompts, 1);
-    assert.ok(h.calls.every(c => c.url === page || c.url === canonical));
+  test('an account resolve stops on ' + label + ' without reloading the file page', async () => {
+    const h = personal({host: (url, req) => htmlPage(url, req, html)});
+    await assert.rejects(h.source.resolve(item), message || /file|link|attachment/i);
+    assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [[canonical, 'HEAD'], [canonical, 'GET']]);
   });
 }
-
-test('cancelling the DownUp window never starts a debrid download or opens a second window', async () => {
-  let prompts = 0;
-  const h = personal({host: filePageResponse, verifyWebsite: async () => {
-    prompts++;
-    throw Object.assign(new Error('Website verification cancelled'), {name: 'AbortError'});
-  }});
-  await assert.rejects(h.source.resolve(item), /cancel/i);
-  assert.equal(prompts, 1);
-});
 
 test('an unavailable DownUp file cannot download an HTTP error as a PDF', async () => {
   const h = personal({host: url => ({...pdfResponse(url), status: 404})});
@@ -443,7 +471,7 @@ function onePagePdf() {
   return Buffer.from(text, 'ascii');
 }
 
-test('loopback account fixture hands off one complete PDF using the extension resolver and Cinder attachment writer', {timeout: 10000}, async t => {
+test('a previously authorized account hands one complete PDF to Cinder without a verification window', {timeout: 10000}, async t => {
   const pdf = onePagePdf();
   const issuePath = new URL(canonical).pathname;
   const attachmentPath = new URL(signedAttachment).pathname;
@@ -468,7 +496,7 @@ test('loopback account fixture hands off one complete PDF using the extension re
         issued = true;
         return res.end(readyAnchor(signedAttachment));
       }
-      return res.end(downloadForm().replace('method_free', 'method_premium'));
+      return res.end(issued ? readyAnchor(signedAttachment) : downloadForm().replace('method_free', 'method_premium'));
     }
     if (req.url === attachmentPath && !req.headers.cookie && issued && downloads === 0) {
       res.setHeader('Content-Type', 'application/pdf');
@@ -510,23 +538,17 @@ test('loopback account fixture hands off one complete PDF using the extension re
       const res = await fetchLocal(url, options);
       return {status: res.status, url, headers: Object.fromEntries(res.headers), data: await res.text()};
     },
-    verifyWebsite: async (url, criteria) => {
-      const filePage = await fetchLocal(url);
-      const html = await filePage.text();
-      if (!signedIn) return ok(html, {url});
-      assert.ok(parser.exports.parseHTML(html).querySelector('[name="method_premium"]'));
-      // Simulates the user's click on the first-party form in the visible window.
-      const generated = await fetchLocal(url, {method: 'POST'});
-      const rendered = await generated.text();
-      assert.ok(parser.exports.parseHTML(rendered).querySelector(criteria.successSelector));
-      return ok(rendered, {url});
-    },
   });
-  await assert.rejects(resolver.source.resolve(item));
+  await assert.rejects(resolver.source.resolve(item), /sign[ -]?in|log[ -]?in/i);
   assert.equal(issued, false);
   const login = await fetchLocal('https://downup.me/login/', {method: 'POST'});
   sessionCookie = login.headers.get('set-cookie').split(';')[0];
   await login.text();
+  // This first-party action happens before Download. The resolver only reads
+  // the resulting authorized page, and never submits account or issue forms.
+  const approval = await fetchLocal(canonical, {method: 'POST'});
+  assert.equal(approval.status, 200);
+  await approval.text();
   const result = await resolver.source.resolve(item);
   assertPersonalDownload(result, signedAttachment);
   assert.equal(downloads, 0, 'Resolving must leave the one-use link intact');
