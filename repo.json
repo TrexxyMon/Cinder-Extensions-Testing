@@ -1,12 +1,12 @@
 {
-    "version":  "2.1.121",
+    "version":  "2.1.122",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
                        {
                            "id": "downmagaz-downup-preview",
                            "name": "DownMagaz (DownUp Preview)",
-                           "version": "4.0.22",
+                           "version": "4.0.23",
                            "description": "Browse magazines and try direct issue downloads with your DownUp account.",
                            "language": "Multilingual",
                            "contentType": "magazine",
@@ -16,7 +16,7 @@
                            "debridSupport": "optional",
                            "debridDescription": "Use your DownUp account directly or choose a connected Debrid-Link or Premiumize account.",
                            "excludeFromDefaultMetadataProviders": true,
-                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/ac7cca32ee5f1241069577b89038326b405c81c9/downmagaz_downup_preview.js"
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/a4e4a206fd577e15643014c1cbe786165c7b429e/downmagaz_downup_preview.js"
                        },
                        {
                            "id": "releasebb-magazines",
