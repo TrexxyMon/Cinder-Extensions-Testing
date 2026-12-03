@@ -7,7 +7,7 @@ var DownMagazSource = {};
 
 DownMagazSource.id = "downmagaz-downup-preview";
 DownMagazSource.name = "DownMagaz (DownUp Preview)";
-DownMagazSource.version = "4.0.24";
+DownMagazSource.version = "4.0.25";
 DownMagazSource.icon = "\uD83D\uDCF0";
 DownMagazSource.description =
   "Search and browse DownMagaz on device, then resolve issue links for PDF download.";
@@ -509,6 +509,13 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
   function hasCreateLink(doc) {
     return doc.querySelectorAll('button, input[type="submit"], a[href], [role="button"]').some(createLinkLabel);
   }
+  function selectsFreeMethod(node) {
+    if (node.attr("name") !== "method_free") return false;
+    // A final DownUp form can carry both method fields. A blank hidden field
+    // is submitted as-is, but does not select a method or represent a button.
+    return node.tagName !== "input" || (node.attr("type") || "").toLowerCase() !== "hidden" ||
+      (node.attr("value") || "") !== "";
+  }
   function premiumRequest(doc, base) {
     function unsupported(reason) {
       throw new Error("DownUp " + reason + ". Open the file on DownUp to review the download.");
@@ -563,12 +570,12 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       }
       // Some ordinary forms identify the method with a hidden field. Only submit
       // if DownUp also supplied a single, explicitly labelled download action.
-      if (marker.node.attr("value") !== "1" || controls.some(function(entry) { return entry.node.attr("name") === "method_free"; })) {
-        unsupported("does not identify a single premium download action");
+      if (marker.node.attr("value") !== "1" || controls.some(function(entry) { return !entry.disabled && selectsFreeMethod(entry.node); })) {
+        unsupported("has not selected premium as the only method on the download form");
       }
       var submitters = controls.filter(function(entry) {
         var t = controlType(entry.node);
-        return t === "submit" || t === "image";
+        return !entry.disabled && (t === "submit" || t === "image");
       });
       if (submitters.length !== 1) unsupported("does not show a single download button for its premium form");
       var submit = submitters[0];
@@ -593,17 +600,24 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     var ownershipSelector = ":is(input, button, select, textarea)[form]:not(template *)";
     var explicitOwners = doc.querySelectorAll(ownershipSelector);
     var result = null;
+    var disabledDownloadForm = false;
     for (var n = 0; n < forms.length; n++) {
       var form = forms[n];
       var formId = form.attr("id");
       var controls = premiumFormControls(form).filter(function(entry) { return belongsToForm(entry.node, formId); });
       var markers = controls.filter(function(entry) {
-        return (entry.node.tagName === "button" || entry.node.tagName === "input") && entry.node.attr("name") === "method_premium";
+        return !entry.disabled && (entry.node.tagName === "button" || entry.node.tagName === "input") && entry.node.attr("name") === "method_premium";
       });
       var createActions = controls.filter(function(entry) {
-        return controlType(entry.node) === "submit" && createLinkLabel(entry.node);
+        return !entry.disabled && controlType(entry.node) === "submit" && createLinkLabel(entry.node);
       });
-      if (!markers.length && !createActions.length) continue;
+      if (!markers.length && !createActions.length) {
+        if (controls.some(function(entry) { return entry.disabled && (entry.node.attr("name") === "method_premium" || createLinkLabel(entry.node)); })) {
+          // Skip a disabled copy if a separate enabled form is present.
+          disabledDownloadForm = true;
+        }
+        continue;
+      }
       if (result || markers.length > 1 || createActions.length > 1) unsupported("lists multiple premium download buttons for this file");
       if (formId) {
         var namesThisForm = function(control) { return control.attr("form") === formId; };
@@ -617,12 +631,14 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       if (submit) {
         var marker = markers[0];
         var extraAction = controls.some(function(entry) {
-          return entry.node.attr("name") === "method_free" ||
-            (entry !== submit && /^(submit|image)$/.test(controlType(entry.node)));
+          return !entry.disabled && (selectsFreeMethod(entry.node) ||
+            (entry !== submit && /^(submit|image)$/.test(controlType(entry.node))));
         });
-        if (extraAction || (marker && marker !== submit &&
-            (marker.disabled || controlType(marker.node) !== "hidden" || ["", "1"].indexOf(marker.node.attr("value") || "") === -1))) {
-          unsupported("does not identify a single premium download action");
+        if (extraAction) {
+          unsupported("offers another download method on the Create download link form");
+        }
+        if (marker && marker !== submit && controlType(marker.node) !== "hidden") {
+          unsupported("asks you to choose a premium method separately");
         }
         var actionName = submit.node.attr("name") || "";
         var labels = [submit.node.attr("aria-label"), submit.node.attr("title")].join(" ");
@@ -681,7 +697,7 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       }
       result = { url: target, body: fields.join("&").replace(/%20/g, "+"), createLink: createLink, operation: identity.op };
     }
-    if (!result && doc.querySelector('form:is(' + disabledAncestors + ') [name="method_premium"]:not(template *)')) {
+    if (!result && (disabledDownloadForm || doc.querySelector('form:is(' + disabledAncestors + ') [name="method_premium"]:not(template *)'))) {
       unsupported("shows a disabled premium download control");
     }
     if (!result && doc.querySelector('form:is(' + hiddenAncestors + ') [name="method_premium"]:not(template *)')) {
@@ -714,7 +730,9 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
     if (signInLink) return false;
     // A file-specific final form is usable without knowing DownUp's cookie names.
     // premiumRequest validates the actual action and file before it can be sent.
-    if (finalForm && finalForm.createLink && !doc.querySelector('[name="method_free"]:not(template *)')) return true;
+    if (finalForm && finalForm.createLink && !doc.querySelectorAll(
+      '[name="method_free"]:not(template *, [disabled], fieldset[disabled] *, [aria-disabled="true" i], [aria-disabled="true" i] *)'
+    ).some(selectsFreeMethod)) return true;
     if (typeof cinder.getBrowserSessionHeaders !== "function") return false;
     var headers = await cinder.getBrowserSessionHeaders(url);
     return /(?:^|;\s*)xfss=[^;\s]+/i.test((headers && (headers.Cookie || headers.cookie)) || "");

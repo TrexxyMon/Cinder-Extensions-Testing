@@ -1022,7 +1022,7 @@ test('a bare file ID can use a named canonical URL for the same issue on its cre
   }
 });
 
-for (const marker of [undefined, '', '1']) {
+for (const marker of [undefined, '', '1', 'Premium Download']) {
   test('defer the signed-in Create download link POST to the file transfer, premium marker ' + JSON.stringify(marker), async () => {
     const fields = marker === undefined ? '' : '<input type="hidden" name="method_premium" value="' + marker + '">';
     const h = accountFormCase(signedInMenu + createLinkForm({ fields }));
@@ -1034,6 +1034,82 @@ for (const marker of [undefined, '', '1']) {
     if (marker !== undefined) expected.method_premium = marker;
     assert.deepEqual([...new URLSearchParams(result.downloadRequest.body)].sort(), Object.entries(expected).sort());
     assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 0);
+  });
+}
+
+test('DownUp guest download2 stops at its countdown and CAPTCHA or an exhausted quota', async () => {
+  // From the public guest response, with fixture values for the file ID and nonce.
+  const freeFields = '<input name="op" type="hidden" value="download2">'
+    + '<input name="id" type="hidden" value="ct75flrfkwsa">'
+    + '<input name="rand" type="hidden" value="fixture-not-a-token">'
+    + '<input name="referer" type="hidden" value="">'
+    + '<input name="method_free" type="hidden" value="1">'
+    + '<input name="method_premium" type="hidden" value="">';
+  const challenge = '<div class="cf-turnstile"></div>'
+    + '<button class="btn btn-primary download-btn downloadbtn" disabled="">'
+    + '<div class="large fw-600 countdown">Wait <span>60</span> seconds</div>'
+    + '<div class="large fw-600">Complete Captcha</div>'
+    + '<div class="xsmall text-uppercase opacity-75">size: 19.4 MB</div></button>';
+  for (const gate of [challenge, '<p>Your download quota has been exceeded.</p>' + createLinkButton]) {
+    const h = accountFormCase('<form action="" method="POST">' + freeFields + gate + '</form>');
+    await assert.rejects(h.source.resolve(item));
+    assert.deepEqual(h.calls.slice(1).map(call => [call.url, call.request.method]), [
+      [canonical, 'HEAD'], [canonical, 'GET'],
+    ]);
+  }
+});
+
+for (const [label, extra, expectedFlags] of [
+  ['a blank hidden free flag',
+    '<input type="hidden" name="method_free" value="">', { method_free: [''] }],
+  ['both hidden method flags are blank',
+    '<input type="hidden" name="method_free"><input type="hidden" name="method_premium" value="">',
+    { method_free: [''], method_premium: [''] }],
+  ['a disabled free button',
+    '<button name="method_free" value="1" disabled>Free Download</button>', {}],
+  ['a disabled secondary submitter',
+    '<button type="submit" name="secondary" value="yes" disabled>Other</button>', {}],
+  ['a disabled duplicate of the final submitter',
+    '<button type="submit" name="btn_download" value="old" disabled>Create download link</button>', {}],
+  ['an affirmative free flag in a disabled fieldset',
+    '<fieldset disabled><input type="hidden" name="method_free" value="1"></fieldset>', {}],
+]) {
+  test('final form accepts ' + label + ' and preserves successful field values exactly', async () => {
+    const h = accountFormCase(createLinkForm({ fields: extra }), { session: false });
+    const result = await h.source.resolve(item);
+    assert.equal(result.url, canonical);
+    assert.equal(result.downloadRequest.method, 'POST');
+    const fields = new URLSearchParams(result.downloadRequest.body);
+    assert.equal(fields.get('op'), 'download2');
+    assert.equal(fields.get('id'), 'ct75flrfkwsa');
+    assert.equal(fields.get('token'), 'issue+token & nonce');
+    for (const key of ['method_free', 'method_premium', 'secondary', 'btn_download']) {
+      assert.deepEqual(fields.getAll(key), expectedFlags[key] || []);
+    }
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  });
+}
+
+test('a legacy premium selection ignores disabled competing submitters', async () => {
+  const form = premiumMarkerForm('<button>Download</button><button disabled name="method_free" value="1">Free Download</button>');
+  const h = accountFormCase(signedInMenu + form, { session: false });
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  const posts = h.calls.filter(call => call.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+});
+
+for (const [label, extra] of [
+  ['affirmative hidden free mode', '<input type="hidden" name="method_free" value="1">'],
+  ['nonempty unrecognized free mode', '<input type="hidden" name="method_free" value="ticket">'],
+  ['a real enabled free option', '<button name="method_free" value="1">Free Download</button>'],
+  ['a second visible submitter', '<button name="alternate" type="submit">Download</button>'],
+  ['a duplicate visible create-link button', createLinkButton],
+]) {
+  test('a signed-in final form with ' + label + ' cannot schedule a download', async () => {
+    const h = accountFormCase(signedInMenu + createLinkForm({ fields: extra }));
+    await assert.rejects(h.source.resolve(item));
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
   });
 }
 
@@ -1233,7 +1309,7 @@ test('the issue filename can use a curly apostrophe on its file page and a strai
 });
 
 test('a one-use signed-in file POST saves its PDF when a second GET would only return the account page', async t => {
-  const form = signedInMenu + createLinkForm();
+  const form = signedInMenu + createLinkForm({ fields: '<input type="hidden" name="method_free" value="">' });
   const pdf = Buffer.from('%PDF-1.7\n% token fixture\n%%EOF\n');
   let posts = 0;
   const server = http.createServer(async (req, res) => {
@@ -1248,7 +1324,7 @@ test('a one-use signed-in file POST saves its PDF when a second GET would only r
       for await (const chunk of req) chunks.push(chunk);
       const fields = new URLSearchParams(Buffer.concat(chunks).toString());
       if (posts !== 1 || fields.get('id') !== 'ct75flrfkwsa' || fields.get('op') !== 'download2'
-        || fields.get('token') !== 'issue+token & nonce'
+        || fields.get('token') !== 'issue+token & nonce' || fields.get('method_free') !== ''
         || !/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers['content-type'] || '')) {
         res.writeHead(400).end();
         return;
