@@ -7,7 +7,7 @@ var DownMagazSource = {};
 
 DownMagazSource.id = "downmagaz-downup-preview";
 DownMagazSource.name = "DownMagaz (DownUp Preview)";
-DownMagazSource.version = "4.0.21";
+DownMagazSource.version = "4.0.22";
 DownMagazSource.icon = "\uD83D\uDCF0";
 DownMagazSource.description =
   "Search and browse DownMagaz on device, then resolve issue links for PDF download.";
@@ -480,37 +480,105 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       var owner = control.attr("form");
       return owner === undefined || (!!formId && owner === formId);
     }
+    function premiumFormControls(form) {
+      var controls = [];
+      var pending = [{ node: form, disabled: false, hidden: false }];
+      while (pending.length) {
+        var entry = pending.pop();
+        var node = entry.node;
+        if (node.tagName === "template" || (node !== form && node.tagName === "form")) continue;
+        var disabled = entry.disabled || String(node.attr("aria-disabled") || "").toLowerCase() === "true";
+        var hidden = entry.hidden || node.attr("hidden") !== undefined || node.attr("inert") !== undefined ||
+          String(node.attr("aria-hidden") || "").toLowerCase() === "true";
+        if (["button", "input", "textarea", "select"].indexOf(node.tagName) !== -1) {
+          controls.push({ node: node, disabled: disabled || node.attr("disabled") !== undefined, hidden: hidden });
+        }
+        var children = node.children;
+        var disabledFieldset = node.tagName === "fieldset" && node.attr("disabled") !== undefined;
+        // The first direct legend is exempt from its own fieldset's disabled state.
+        var firstLegend = disabledFieldset ? children.findIndex(function(child) { return child.tagName === "legend"; }) : -1;
+        for (var i = children.length - 1; i >= 0; i--) {
+          pending.push({ node: children[i], disabled: disabled || (disabledFieldset && i !== firstLegend), hidden: hidden });
+        }
+      }
+      return controls;
+    }
+    function controlType(node) {
+      return String(node.attr("type") || (node.tagName === "button" ? "submit" : "")).toLowerCase();
+    }
+    function needsPageScript(handler) {
+      var code = String(handler || "").trim();
+      return !!code && !/^return\s+true\s*;?$/.test(code);
+    }
+    function choosePremiumSubmit(controls, marker) {
+      if (marker.disabled) unsupported("has disabled the premium download control for this file");
+      var type = controlType(marker.node);
+      if (type === "submit") {
+        var visibleLabel = marker.node.tagName === "input" ? marker.node.attr("value") : marker.node.text();
+        var labels = [visibleLabel, marker.node.attr("aria-label"), marker.node.attr("title")].join(" ");
+        if (/\b(buy|purchase|upgrade|subscribe|pay|checkout|confirm)\b/i.test(labels)) {
+          unsupported("offers a purchase or confirmation for this file");
+        }
+        return marker;
+      }
+      if (type !== "hidden" || marker.node.tagName !== "input") {
+        unsupported("uses a premium control that does not submit a download form");
+      }
+      // Some ordinary forms identify the method with a hidden field. Only submit
+      // if DownUp also supplied a single, explicitly labelled download action.
+      if (marker.node.attr("value") !== "1" || controls.some(function(entry) { return entry.node.attr("name") === "method_free"; })) {
+        unsupported("does not identify a single premium download action");
+      }
+      var submitters = controls.filter(function(entry) {
+        var t = controlType(entry.node);
+        return t === "submit" || t === "image";
+      });
+      if (submitters.length !== 1) unsupported("does not show a single download button for its premium form");
+      var submit = submitters[0];
+      var node = submit.node;
+      var label = (node.tagName === "input" ? node.attr("value") : node.text()) || "";
+      var actionLabel = /^(?:premium download|download(?: (?:file|now))?)$/i;
+      if (controlType(node) !== "submit" || !/^(?:download)?$/i.test(node.attr("name") || "") ||
+          !actionLabel.test(label.trim()) || (node.attr("aria-label") && !actionLabel.test(node.attr("aria-label").trim()))) {
+        unsupported("does not label the premium form's action as a file download");
+      }
+      return submit;
+    }
     var baseTag = doc.querySelector("base[href]");
     var documentBase = baseTag ? cinder.resolveUrl(baseTag.attr("href"), base) : base;
     var origin = base.split("/")[2].toLowerCase();
     if (!trustedUrl(documentBase) || documentBase.split("/")[2].toLowerCase() !== origin) {
       unsupported("uses a different site for this file's download form");
     }
-    var forms = doc.querySelectorAll("form:not(fieldset[disabled] form)");
-    var ownershipSelector = "input[form], button[form], select[form], textarea[form]";
+    var disabledAncestors = 'fieldset[disabled] *, [aria-disabled="true" i] *';
+    var hiddenAncestors = '[hidden] *, [inert] *, [aria-hidden="true" i] *';
+    var forms = doc.querySelectorAll("form:not(template *, " + disabledAncestors + ", " + hiddenAncestors + ")");
+    var ownershipSelector = ":is(input, button, select, textarea)[form]:not(template *)";
     var explicitOwners = doc.querySelectorAll(ownershipSelector);
     var result = null;
     for (var n = 0; n < forms.length; n++) {
       var form = forms[n];
       var formId = form.attr("id");
-      var buttons = form.querySelectorAll('button[name="method_premium"], input[name="method_premium"]')
-        .filter(function(control) { return belongsToForm(control, formId); });
-      if (!buttons.length) continue;
-      if (result || buttons.length !== 1) unsupported("lists multiple premium download buttons for this file");
+      var controls = premiumFormControls(form).filter(function(entry) { return belongsToForm(entry.node, formId); });
+      var markers = controls.filter(function(entry) {
+        return (entry.node.tagName === "button" || entry.node.tagName === "input") && entry.node.attr("name") === "method_premium";
+      });
+      if (!markers.length) continue;
+      if (result || markers.length !== 1) unsupported("lists multiple premium download buttons for this file");
       if (formId) {
         var namesThisForm = function(control) { return control.attr("form") === formId; };
         var targeted = explicitOwners.filter(namesThisForm).length;
-        if (targeted && (targeted !== form.querySelectorAll(ownershipSelector).filter(namesThisForm).length ||
-            doc.querySelectorAll("[id]").filter(function(el) { return el.attr("id") === formId; }).length !== 1)) {
+        if (targeted && (targeted !== controls.filter(function(entry) { return namesThisForm(entry.node); }).length ||
+            doc.querySelectorAll("[id]:not(template *)").filter(function(el) { return el.attr("id") === formId; }).length !== 1)) {
           unsupported("uses external or ambiguously assigned controls for this premium download");
         }
       }
-      var button = buttons[0];
-      if ((button.attr("type") || (button.tagName === "button" ? "submit" : "")).toLowerCase() !== "submit" ||
-          button.attr("disabled") !== undefined || String(button.attr("aria-disabled") || "").toLowerCase() === "true" ||
-          form.querySelector("fieldset[disabled]") || form.attr("onsubmit") || button.attr("onclick")) {
-        unsupported("shows a disabled or interactive premium download control");
-      }
+      var submit = choosePremiumSubmit(controls, markers[0]);
+      var button = submit.node;
+      if (submit.disabled) unsupported("has disabled the download button for this file");
+      if (submit.hidden) unsupported("has hidden the download button for this file");
+      if (needsPageScript(button.attr("onclick"))) unsupported("uses a scripted click on the premium download button");
+      if (needsPageScript(form.attr("onsubmit"))) unsupported("uses a page script to submit this premium download form");
       var method = button.attr("formmethod") || form.attr("method") || "GET";
       var encoding = button.attr("formenctype") || form.attr("enctype") || "application/x-www-form-urlencoded";
       if (method.toUpperCase() !== "POST" || encoding.toLowerCase() !== "application/x-www-form-urlencoded") {
@@ -524,14 +592,14 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       }
       var fields = [];
       var identity = Object.create(null);
-      var controls = form.querySelectorAll("input[name], button[name], select[name], textarea[name]");
       for (var c = 0; c < controls.length; c++) {
-        var control = controls[c];
+        var entry = controls[c];
+        var control = entry.node;
         var key = control.attr("name");
-        if (!key || !belongsToForm(control, formId) || control.attr("disabled") !== undefined) continue;
-        var type = (control.attr("type") || (control.tagName === "button" ? "submit" : "")).toLowerCase();
-        if (type === "submit" && key !== "method_premium") continue;
-        if (key !== "method_premium" && (control.tagName !== "input" || type !== "hidden")) {
+        if (!key || entry.disabled) continue;
+        var type = controlType(control);
+        if (type === "submit" && entry !== submit) continue;
+        if (entry !== submit && (control.tagName !== "input" || type !== "hidden")) {
           unsupported("asks for additional input on this premium download");
         }
         var value = control.attr("value") || "";
@@ -547,8 +615,11 @@ DownMagazSource._resolveAccountDownload = async function(links, articleUrl, titl
       }
       result = { url: target, body: fields.join("&").replace(/%20/g, "+") };
     }
-    if (!result && doc.querySelector('fieldset[disabled] form [name="method_premium"]')) {
+    if (!result && doc.querySelector('form:is(' + disabledAncestors + ') [name="method_premium"]:not(template *)')) {
       unsupported("shows a disabled premium download control");
+    }
+    if (!result && doc.querySelector('form:is(' + hiddenAncestors + ') [name="method_premium"]:not(template *)')) {
+      unsupported("shows a hidden premium download control");
     }
     return result;
   }

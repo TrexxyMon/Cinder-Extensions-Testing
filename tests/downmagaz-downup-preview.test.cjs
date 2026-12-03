@@ -422,6 +422,8 @@ for (const [label, markup, message] of [
   ['a disabled ancestor fieldset', '<fieldset disabled>' + premiumForm() + '</fieldset>', /disabled/i],
   ['a control disabled for accessibility', premiumForm().replace('<button ', '<button aria-disabled="TRUE" '), /disabled/i],
   ['a duplicate premium button', premiumForm() + premiumForm(), /multiple premium download buttons/i],
+  ['a premium upsell with the same form field name', premiumForm().replace('Premium Download', 'Buy premium'), /purchase or confirmation/i],
+  ['a premium submitter labelled as a payment for accessibility', premiumForm().replace('<button ', '<button aria-label="Pay to download" '), /purchase or confirmation/i],
   ['a different file ID', premiumForm({id: '123456789abc'}), /file details.*do not match/i],
   ['a different form operation', premiumForm({op: 'not-download'}), /unrecognized operation/i],
   ['a different form destination', premiumForm({action: 'https://other.example/'}), /different destination/i],
@@ -432,6 +434,63 @@ for (const [label, markup, message] of [
     assert.equal(h.calls.filter(c => c.request.method === 'POST').length, 0);
   });
 }
+
+test('a disabled sibling fieldset does not disable the actual premium button or add fallback fields', async () => {
+  const markup = premiumForm().replace('<button ', '<fieldset disabled><input type="hidden" name="id" value="other">'
+    + '<input name="note" value="ignore"></fieldset><button ');
+  const h = accountFormCase(signedInMenu + markup);
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  const posts = h.calls.filter(c => c.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(new URLSearchParams(posts[0].request.body).has('note'), false);
+});
+
+for (const [name, open, close, reason] of [
+  ['nested disabled fieldset', '<fieldset disabled><fieldset>', '</fieldset></fieldset>', /disabled/i],
+  ['disabled wrapper for accessibility', '<div aria-disabled="true">', '</div>', /disabled/i],
+  ['hidden group', '<div hidden>', '</div>', /hidden/i],
+  ['inert group', '<div inert>', '</div>', /hidden|inert/i],
+  ['hidden group for accessibility', '<div aria-hidden="TRUE">', '</div>', /hidden/i],
+]) {
+  test('premium button inside ' + name + ' cannot submit', async () => {
+    const markup = premiumForm().replace('<button ', open + '<button ').replace('</button>', '</button>' + close);
+    const h = accountFormCase(signedInMenu + markup);
+    await assert.rejects(h.source.resolve(item), reason);
+    assert.equal(h.calls.some(c => c.request.method === 'POST'), false);
+  });
+}
+test('a disabled required file ID is never submitted or inferred', async () => {
+  const markup = premiumForm().replace(/<input[^>]*name="id"[^>]*>/, field => '<fieldset disabled>' + field + '</fieldset>');
+  const h = accountFormCase(signedInMenu + markup);
+  await assert.rejects(h.source.resolve(item));
+  assert.equal(h.calls.some(c => c.request.method === 'POST'), false);
+});
+
+for (const attrs of ['hidden', 'inert', 'aria-hidden="true"', 'aria-disabled="TRUE"']) {
+  test('a blocked ancestor outside the form prevents submission (' + attrs + ')', async () => {
+    const h = accountFormCase(signedInMenu + '<section ' + attrs + '>' + premiumForm() + '</section>');
+    await assert.rejects(h.source.resolve(item), /hidden|disabled|inert/i);
+    assert.equal(h.calls.some(c => c.request.method === 'POST'), false);
+  });
+}
+
+test('inert templates do not supply a premium form, submitter, fields or form owners', async () => {
+  const template = '<template><div id="issue"></div><button form="issue">Other</button>'
+    + premiumForm() + '</template>';
+  const templateOnly = accountFormCase(signedInMenu + template);
+  await assert.rejects(templateOnly.source.resolve(item));
+  assert.equal(templateOnly.calls.some(c => c.request.method === 'POST'), false);
+
+  const form = premiumForm().replace('<form ', '<form id="issue" ').replace('<button ',
+    '<template><button name="method_premium">Other</button><input name="tracking" value="unrelated"></template><button form="issue" ');
+  const h = accountFormCase(signedInMenu + template + form);
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  const posts = h.calls.filter(c => c.request.method === 'POST');
+  assert.equal(posts.length, 1);
+  assertPremiumSubmission(posts[0].request.body);
+  assert.equal(new URLSearchParams(posts[0].request.body).has('tracking'), false);
+});
 
 function anonymousLanding() {
   const withGuestFields = form => form.replace('<button ', '<input type="hidden" name="usr_login" value="">'
@@ -820,4 +879,88 @@ test('one authenticated premium form submission hands the complete single-use PD
   } finally {
     timer.close();
   }
+});
+
+// A hidden premium field carries form data. The site must also supply a real download submitter.
+function premiumMarkerForm(submitter) {
+  return premiumForm().replace(/<button\b[^>]*>[^<]*<\/button>/, () =>
+    '<input type="hidden" name="method_premium" value="1">'
+    + '<input type="hidden" name="token" value="issue+token &amp; nonce">'
+    + submitter);
+}
+
+for (const [label, submitter, expectedDownloadField] of [
+  ['unnamed Download button', '<button type="submit">Download</button>', []],
+  ['named Download input', '<input type="submit" name="download" value="Download">', ['Download']],
+]) {
+  test('a hidden premium marker with an enabled ' + label + ' submits the ordinary file request once', async () => {
+    const h = accountFormCase(signedInMenu + premiumMarkerForm(submitter));
+    assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+    const posts = h.calls.filter(call => call.request.method === 'POST');
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].browser, true);
+    assert.equal(posts[0].url, canonical);
+    assertPremiumSubmission(posts[0].request.body);
+    const fields = new URLSearchParams(posts[0].request.body);
+    assert.deepEqual(fields.getAll('token'), ['issue+token & nonce']);
+    assert.deepEqual(fields.getAll('download'), expectedDownloadField);
+    assert.equal(fields.has(''), false);
+  });
+}
+
+for (const [label, submitter] of [
+  ['no download button', ''],
+  ['a free download button', '<button>Free Download</button>'],
+  ['an upgrade', '<button>Upgrade to Download</button>'],
+  ['a purchase', '<input type="submit" value="Buy Download">'],
+  ['a free method with a Download label', '<button name="method_free" value="1">Download</button>'],
+  ['a purchase action with a Download label', '<button name="purchase" value="1">Download</button>'],
+  ['a second submitter', '<button>Download</button><button>Subscribe</button>'],
+  ['a button with its own script', '<button onclick="return websiteDownload(event)">Download</button>'],
+  ['a disabled download button', '<button disabled>Download</button>'],
+  ['a foreign submit destination', '<button formaction="https://elsewhere.example/">Download</button>'],
+  ['a GET override', '<button formmethod="GET">Download</button>'],
+  ['a multipart override', '<button formenctype="multipart/form-data">Download</button>'],
+]) {
+  test('a hidden premium marker does not submit for ' + label, async () => {
+    const h = accountFormCase(signedInMenu + premiumMarkerForm(submitter));
+    await assert.rejects(h.source.resolve(item));
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  });
+}
+
+test('a hidden premium marker must be enabled and identify the premium request', async () => {
+  for (const attr of ['value="0"', 'disabled value="1"']) {
+    const form = premiumMarkerForm('<button>Download</button>').replace('name="method_premium" value="1"',
+      'name="method_premium" ' + attr);
+    const h = accountFormCase(signedInMenu + form);
+    await assert.rejects(h.source.resolve(item));
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  }
+});
+
+test('a disabled control, a scripted click and a scripted form submission report distinct reasons', async () => {
+  const reasons = [];
+  for (const form of [
+    premiumForm().replace('<button ', '<button disabled '),
+    premiumForm().replace('<button ', '<button onclick="return onDownloadClick(event)" '),
+    premiumForm().replace('<form ', '<form onsubmit="return confirmDownload(event)" '),
+  ]) {
+    const h = accountFormCase(signedInMenu + form);
+    await assert.rejects(h.source.resolve(item), error => {
+      reasons.push(error.message);
+      return true;
+    });
+    assert.equal(h.calls.some(call => call.request.method === 'POST'), false);
+  }
+  assert.equal(new Set(reasons).size, 3);
+  assert.match(reasons[0], /disabled/i);
+});
+
+test('an ordinary premium submit with inert form and click handlers still works', async () => {
+  const form = premiumForm().replace('<form ', '<form onsubmit="  " ')
+    .replace('<button ', '<button onclick="return true;" ');
+  const h = accountFormCase(signedInMenu + form);
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  assert.equal(h.calls.filter(call => call.request.method === 'POST').length, 1);
 });
