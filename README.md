@@ -13,6 +13,7 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
+- **DownMagaz (DownUp Preview)** can download issues through your DownUp account. In its settings, open **Sign in to DownUp**, sign in on the DownUp page, and close it. Reopen the extension settings, choose **Download Service** > **DownUp account (direct)**, and tap **Save**. Select this preview as the source when testing a download. It reuses your session when DownUp returns a file link and opens the issue page if you need to interact.
 - **ReleaseBB Magazines** appears in Magazine search and browses recent issues. Downloads use a connected debrid service. If an article only shows protected buttons, the extension checks the issue's public comments for matching PDF mirrors on FileQ, Uploady, or Rapidgator.
 - **PDFMagaz** searches and browses PDF magazine issues. NovaFile is tried first. When an issue has only NitroFlare, or its NovaFile links return 404/410, NitroFlare requires Real-Debrid. Enable **Use NitroFlare via Real-Debrid** in extension settings to retry an issue whose NovaFile link your service rejects. TorBox lists NovaFile as unsupported.
 - **Mobilism**: On-device forum search with your website login, release metadata, supported direct links and optional debrid. Books by default; audiobook results are opt-in. See [setup, host limitations and validation status](docs/mobilism.md).
