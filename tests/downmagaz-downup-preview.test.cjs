@@ -50,7 +50,12 @@ function load(options = {}) {
       if (url === page) return ok(article(options.links));
       return options.host ? options.host(url, request) : ok('', { url: canonical });
     },
-    fetchBrowser: async () => { throw Error('No browser work expected'); },
+    fetchBrowser: async (url, request) => {
+      calls.push({ url, request, browser: true });
+      if (options.browser) return options.browser(url, request);
+      throw Error('No browser work expected');
+    },
+    getBrowserSessionHeaders: options.getBrowserSessionHeaders,
     verifyWebsite: options.verifyWebsite,
     features: { websiteVerification: !!options.verifyWebsite },
     log() {}, warn() {},
@@ -316,6 +321,147 @@ function assertPersonalDownload(result, expectedUrl) {
   }
 }
 
+const accountCookie = 'xfss=fixture-session';
+const signedInMenu = '<a href="/logout/">Log out</a>';
+const premiumForm = options => downloadForm(options).replace('method_free', 'method_premium')
+  .replace('Free Download', 'Premium Download');
+
+function accountFormCase(html, { session = true, getStatus = 200, getHeaders = {}, post = () => ({
+  ...filePageResponse(), data: readyAnchor(signedAttachment),
+}) } = {}) {
+  const handle = (url, req) => {
+    assert.notEqual(req.method, 'POST', 'an issued premium button uses the authenticated browser transport');
+    const res = htmlPage(url, req, html);
+    if (req.method === 'GET') {
+      res.status = getStatus;
+      Object.assign(res.headers, getHeaders);
+    }
+    return res;
+  };
+  return personal({ host: handle, browser: post,
+    getBrowserSessionHeaders: async url => {
+      assert.equal(new URL(url).origin, 'https://downup.me');
+      return session ? { Cookie: typeof session === 'string' ? session : accountCookie } : {};
+    },
+  });
+}
+
+test('Cinder resolves account downloads only after the user requests Download', () => {
+  assert.equal(personal().source.capabilities.resolveOnDownload, true);
+});
+
+function assertPremiumSubmission(body) {
+  const fields = new URLSearchParams(body);
+  assert.deepEqual(fields.getAll('op'), ['download1']);
+  assert.deepEqual(fields.getAll('id'), ['ct75flrfkwsa']);
+  assert.deepEqual(fields.getAll('fname'), [fileName]);
+  assert.deepEqual(fields.getAll('method_premium'), ['1']);
+  assert.equal(fields.has('method_free'), false);
+}
+
+for (const [label, html, session] of [
+  ['saved account session', downloadForm() + premiumForm(), true],
+  ['signed-in account navigation', signedInMenu + premiumForm(), false],
+]) {
+  test('an ordinary premium Download submits once using ' + label, async () => {
+    const h = accountFormCase(html, {session});
+    assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+    assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [
+      [canonical, 'HEAD'], [canonical, 'GET'], [canonical, 'POST'],
+    ]);
+    assertPremiumSubmission(h.calls.at(-1).request.body);
+    assert.equal(h.calls.at(-1).browser, true);
+    assert.equal(h.calls.at(-1).request.headers['X-Cinder-Suppress-Interactive'], '1',
+      'Cinder must keep the account request hidden even if the provider returns a human check');
+    assert.equal(h.calls.at(-1).request.headers.Cookie, undefined,
+      'the WebView owns its session and scopes its cookies on redirects');
+  });
+}
+
+test('the WebView HTML-only response may omit response headers and final URL', async () => {
+  const h = accountFormCase(premiumForm(), {post: () => ok(readyAnchor(signedAttachment))});
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  assert.equal(h.calls.filter(c => c.browser).length, 1);
+});
+
+test('submitted account, CSRF and referer fields preserve HTML and URL form encoding', async () => {
+  const form = premiumForm().replace('<button ', '<input type="hidden" name="usr_login" value="Jane+Doe">'
+    + '<input type="hidden" name="token" value="x+y &amp; z">'
+    + '<input type="hidden" name="referer" value="https://downup.me/?a=1&amp;b=two+words">'
+    + '<button ');
+  const h = accountFormCase(form);
+  assertPersonalDownload(await h.source.resolve(item), signedAttachment);
+  const submission = new URLSearchParams(h.calls.at(-1).request.body);
+  assert.deepEqual(submission.getAll('usr_login'), ['Jane+Doe']);
+  assert.deepEqual(submission.getAll('token'), ['x+y & z']);
+  assert.deepEqual(submission.getAll('referer'), ['https://downup.me/?a=1&b=two+words']);
+});
+
+function anonymousLanding() {
+  const withGuestFields = form => form.replace('<button ', '<input type="hidden" name="usr_login" value="">'
+    + '<input type="hidden" name="referer" value=""><button ');
+  return '<a href="/login/">Sign in</a>' + withGuestFields(downloadForm()) + withGuestFields(premiumForm());
+}
+
+for (const [label, html, session] of [
+  ['no account session', premiumForm(), false],
+  ['only an anonymous cookie', premiumForm(), 'cf_clearance=fixture; _ga=visitor'],
+  ['the public guest layout despite a stale account cookie', anonymousLanding()],
+  ['a sign-in form despite a stale account cookie', '<form action="/login/"><input type="password"></form>' + premiumForm()],
+  ['an explicit logged-out notice despite a stale account cookie', '<p>Please log in to download this file.</p>' + premiumForm()],
+  ['a visible human check', '<div class="h-captcha" data-sitekey="fixture"></div>' + premiumForm()],
+  ['a wait timer', '<p>Please wait <span id="countdown">25</span> seconds before downloading.</p>' + premiumForm()],
+  ['an exhausted account quota', '<p>Your download quota has been exceeded.</p>' + premiumForm()],
+  ['the free download button alone', downloadForm()],
+  ['a disabled premium button', premiumForm().replace('<button ', '<button disabled ')],
+  ['a disabled fieldset around the submitter', premiumForm().replace('<button ', '<fieldset disabled><button ').replace('</button>', '</button></fieldset>')],
+  ['a non-submit premium button', premiumForm().replace('<button ', '<button type="button" ')],
+  ['a submitter that overrides the HTTP method', premiumForm().replace('<button ', '<button formmethod="GET" ')],
+  ['an unrelated form operation', premiumForm({op: 'login'})],
+  ['another issue ID', premiumForm({id: '123456789abc'})],
+  ['duplicate issue IDs', premiumForm().replace('<button ', '<input type="hidden" name="id" value="123456789abc"><button ')],
+  ['another filename', premiumForm({name: 'Other.pdf'})],
+  ['a foreign form action', premiumForm({action: 'https://other.example/request'})],
+  ['a foreign HTML base URL', '<base href="https://other.example/">' + premiumForm({action: './'})],
+  ['a relative link appearing to be first-party under a foreign base', '<base href="https://other.example/">'
+    + readyAnchor('/d/example/' + attachmentName)],
+  ['a foreign submitter action', premiumForm().replace('<button ', '<button formaction="https://other.example/request" ')],
+]) {
+  test('no account POST, fallback or popup for ' + label, async () => {
+    const h = accountFormCase(html, {session});
+    await assert.rejects(h.source.resolve(item));
+    assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [
+      [canonical, 'HEAD'], [canonical, 'GET'],
+    ]);
+  });
+}
+
+test('a partial page cannot authorize submission when the remaining controls are unknown', async () => {
+  const h = accountFormCase(premiumForm(), {getStatus: 206, getHeaders: {'content-range': 'bytes 0-196607/300000'}});
+  await assert.rejects(h.source.resolve(item));
+  assert.deepEqual(h.calls.slice(1).map(c => c.request.method), ['HEAD', 'GET']);
+});
+
+for (const [label, post] of [
+  ['transport timeout', () => { throw new Error('timed out'); }],
+  ['another premium form', () => ({...filePageResponse(), data: premiumForm()})],
+  ['HTTP 429', () => ({...filePageResponse(), status: 429})],
+  ['a different file page', () => ({...filePageResponse(), url: canonical.replace('ct75flrfkwsa', '123456789abc'),
+    data: readyAnchor(signedAttachment)})],
+  ['a different attachment', () => ({...filePageResponse(), data: readyAnchor(signedAttachment.replace(attachmentName, 'Other.pdf'))})],
+  ['a relative link without the WebView receipt URL', () => ok(readyAnchor('/d/example/' + attachmentName))],
+  ['a relative link in a WebView receipt with foreign base', () => ok('<base href="https://other.example/">'
+    + readyAnchor('/d/example/' + attachmentName))],
+]) {
+  test('an issued request is never resubmitted after ' + label, async () => {
+    const h = accountFormCase(signedInMenu + premiumForm(), {post});
+    await assert.rejects(h.source.resolve(item));
+    assert.deepEqual(h.calls.slice(1).map(c => [c.url, c.request.method]), [
+      [canonical, 'HEAD'], [canonical, 'GET'], [canonical, 'POST'],
+    ]);
+  });
+}
+
 test('HEAD redirected to the exact issue on the DownUp file host uses the returned file URL once', async () => {
   const h = personal({host: () => pdfResponse(signedAttachment)});
   assertPersonalDownload(await h.source.resolve(item), signedAttachment);
@@ -423,7 +569,7 @@ test('cancelling during the account HEAD check stops immediately', async () => {
 
 for (const [label, html, message] of [
   ['a login form', '<form action="/login/"><input name="password" type="password"></form>', /sign[ -]?in|log[ -]?in/i],
-  ['the premium submit button', downloadForm().replace('method_free', 'method_premium'), /premium|direct (?:file|download|link)|requires interaction|website|debrid/i],
+  ['the premium submit button without an account', premiumForm(), /sign[ -]?in|log[ -]?in|premium|direct (?:file|download|link)|requires interaction|website|debrid/i],
   ['a page without file links', '<p>No files</p>', /file|link|attachment/i],
   ['a lookalike host', readyAnchor(signedAttachment.replace('files.downup.me', 'files.downup.me.example'))],
   ['an insecure link', readyAnchor(signedAttachment.replace('https:', 'http:'))],
@@ -471,12 +617,11 @@ function onePagePdf() {
   return Buffer.from(text, 'ascii');
 }
 
-test('a previously authorized account hands one complete PDF to Cinder without a verification window', {timeout: 10000}, async t => {
+test('one authenticated premium form submission hands the complete single-use PDF to Cinder', {timeout: 10000}, async t => {
   const pdf = onePagePdf();
   const issuePath = new URL(canonical).pathname;
   const attachmentPath = new URL(signedAttachment).pathname;
-  const loginCookie = 'fixture_session=local-test';
-  let issued = false;
+  const postedForms = [];
   let downloads = 0;
   let signedIn = false;
   let sessionCookie = '';
@@ -485,20 +630,26 @@ test('a previously authorized account hands one complete PDF to Cinder without a
     res.setHeader('Content-Type', 'text/html');
     if (req.url === '/login/' && req.method === 'POST') {
       signedIn = true;
-      res.setHeader('Set-Cookie', loginCookie + '; Path=/; HttpOnly');
+      res.setHeader('Set-Cookie', accountCookie + '; Path=/; HttpOnly');
       return res.end('Fixture account signed in');
     }
     if (req.url === issuePath) {
-      if (!signedIn || req.headers.cookie !== loginCookie) {
+      if (!signedIn || req.headers.cookie !== accountCookie) {
         return res.end('<form action="/login/"><input type="password"></form>');
       }
       if (req.method === 'POST') {
-        issued = true;
-        return res.end(readyAnchor(signedAttachment));
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          postedForms.push({body, type: req.headers['content-type']});
+          res.end(readyAnchor(signedAttachment));
+        });
+        return;
       }
-      return res.end(issued ? readyAnchor(signedAttachment) : downloadForm().replace('method_free', 'method_premium'));
+      return res.end(signedInMenu + downloadForm() + premiumForm());
     }
-    if (req.url === attachmentPath && !req.headers.cookie && issued && downloads === 0) {
+    if (req.url === attachmentPath && !req.headers.cookie && postedForms.length === 1 && downloads === 0) {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Length', pdf.length);
       if (req.method === 'HEAD') return res.end();
@@ -531,26 +682,25 @@ test('a previously authorized account hands one complete PDF to Cinder without a
       ...options, headers, redirect: 'manual', signal: AbortSignal.timeout(3000),
     });
   };
-  const resolver = personal({
-    host: async (url, options) => {
-      assert.ok(['HEAD', 'GET'].includes(options.method));
-      if (options.method === 'GET') assert.equal(options.headers.Range, 'bytes=0-196607');
-      const res = await fetchLocal(url, options);
-      return {status: res.status, url, headers: Object.fromEntries(res.headers), data: await res.text()};
-    },
+  const host = async (url, options) => {
+    assert.ok(['HEAD', 'GET', 'POST'].includes(options.method));
+    if (options.method === 'GET') assert.equal(options.headers.Range, 'bytes=0-196607');
+    const res = await fetchLocal(url, options);
+    return {status: res.status, url, headers: Object.fromEntries(res.headers), data: await res.text()};
+  };
+  const resolver = personal({host, browser: host,
+    getBrowserSessionHeaders: async () => sessionCookie ? {Cookie: sessionCookie} : {},
   });
   await assert.rejects(resolver.source.resolve(item), /sign[ -]?in|log[ -]?in/i);
-  assert.equal(issued, false);
+  assert.equal(postedForms.length, 0);
   const login = await fetchLocal('https://downup.me/login/', {method: 'POST'});
   sessionCookie = login.headers.get('set-cookie').split(';')[0];
   await login.text();
-  // This first-party action happens before Download. The resolver only reads
-  // the resulting authorized page, and never submits account or issue forms.
-  const approval = await fetchLocal(canonical, {method: 'POST'});
-  assert.equal(approval.status, 200);
-  await approval.text();
   const result = await resolver.source.resolve(item);
   assertPersonalDownload(result, signedAttachment);
+  assert.equal(postedForms.length, 1);
+  assert.match(postedForms[0].type, /^application\/x-www-form-urlencoded(?:;|$)/i);
+  assertPremiumSubmission(postedForms[0].body);
   assert.equal(downloads, 0, 'Resolving must leave the one-use link intact');
 
   // Exercise the direct GET over HTTP. Reuse Cinder's stream writer to check every byte.
