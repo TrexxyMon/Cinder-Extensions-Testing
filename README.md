@@ -13,8 +13,6 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
-- **I Am Going To Read Ebooks** offers direct EPUB and PDF downloads from the site's existing shelf.
-- **I Am Going To Read Audiobooks** resolves single and multipart books for listening or download. Both sources work without debrid. See [coverage and validation](docs/iamgoingtoread.md).
 - **DownMagaz** with direct DownUp downloads is now in the public catalog. If you used the private preview, update or install the public **DownMagaz** extension and choose your download service in its settings. [DownMagaz setup](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/downmagaz.md)
 - **ReleaseBB Magazines** appears in Magazine search and browses recent issues. Downloads use a connected debrid service. If an article only shows protected buttons, the extension checks the issue's public comments for matching PDF mirrors on FileQ, Uploady, or Rapidgator.
 - **PDFMagaz** searches and browses PDF magazine issues. NovaFile is tried first. When an issue has only NitroFlare, or its NovaFile links return 404/410, NitroFlare requires Real-Debrid. Enable **Use NitroFlare via Real-Debrid** in extension settings to retry an issue whose NovaFile link your service rejects. TorBox lists NovaFile as unsupported.
@@ -25,6 +23,12 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 - **ReadComicsOnline**: Searches, browses, and reads western comics from ReadComicsOnline.ru with direct requests and browser fallback.
 
 ## Moved to the public repository
+
+**I Am Going To Read Ebooks** and **I Am Going To Read Audiobooks** are now in the
+[public catalog](https://github.com/TrexxyMon/Cinder-Extensions#how-to-install).
+Refresh both repositories and update each installed source to `0.1.1-cinder` or later.
+Keep your existing installations so the same extension and book IDs carry over.
+See [setup and supported formats](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/iamgoingtoread.md).
 
 **MagazineLib** is available from the [public Cinder Extensions catalog](https://github.com/TrexxyMon/Cinder-Extensions#how-to-install). Refresh both catalogs and update MagazineLib in place to use it in Magazine search.
 

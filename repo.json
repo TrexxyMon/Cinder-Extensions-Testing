@@ -1,38 +1,8 @@
 {
-    "version":  "2.1.126",
+    "version":  "2.1.127",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
-                       {
-                           "id": "iamgoingtoread-ebooks",
-                           "name": "I Am Going To Read Ebooks",
-                           "version": "0.1.0-cinder",
-                           "description": "Browse and download EPUB and PDF books already on the shelf.",
-                           "language": "Multilingual",
-                           "contentType": "books",
-                           "contentTypes": ["ebook"],
-                           "debridSupport": "none",
-                           "excludeFromDefaultMetadataProviders": true,
-                           "browser": { "startUrl": "https://iamgoingtoread.web.app/" },
-                           "capabilities": { "search": true, "searchDownloads": true, "discover": true, "resolve": true, "resolveOnDownload": true, "download": false, "manga": false, "audioStreaming": false },
-                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/7b135a7baa42f04dbec0c8b602e71dedcaada5ef/iamgoingtoread-ebooks.js",
-                           "minCinderVersion": "1.2.4"
-                       },
-                       {
-                           "id": "iamgoingtoread-audiobooks",
-                           "name": "I Am Going To Read Audiobooks",
-                           "version": "0.1.0-cinder",
-                           "description": "Browse, listen to and download audiobooks already on the shelf.",
-                           "language": "Multilingual",
-                           "contentType": "audiobooks",
-                           "contentTypes": ["audiobook"],
-                           "debridSupport": "none",
-                           "excludeFromDefaultMetadataProviders": true,
-                           "browser": { "startUrl": "https://iamgoingtoread.web.app/" },
-                           "capabilities": { "search": true, "searchDownloads": true, "discover": true, "resolve": true, "resolveOnDownload": true, "download": false, "manga": false, "audioStreaming": true },
-                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/7b135a7baa42f04dbec0c8b602e71dedcaada5ef/iamgoingtoread-audiobooks.js",
-                           "minCinderVersion": "1.2.4"
-                       },
                        {
                            "id": "releasebb-magazines",
                            "name": "ReleaseBB Magazines",
