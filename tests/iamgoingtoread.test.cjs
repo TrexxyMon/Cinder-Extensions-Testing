@@ -65,6 +65,24 @@ test("both standalone bundles match the shared source and advertise distinct Cin
   }
 });
 
+test("the private manifest pins both bundles and matches their capabilities", () => {
+  const catalog = JSON.parse(fs.readFileSync(path.join(root, "repo.json"), "utf8"));
+  for (const kind of ["ebooks", "audiobooks"]) {
+    const { source } = load(kind);
+    const matches = catalog.extensions.filter(entry => entry.id === source.id);
+    assert.equal(matches.length, 1);
+    const meta = matches[0];
+    for (const field of ["name", "description", "language", "version", "contentType", "contentTypes",
+      "debridSupport", "browser", "excludeFromDefaultMetadataProviders", "capabilities"]) {
+      assert.deepEqual(meta[field], JSON.parse(JSON.stringify(source[field])));
+    }
+    const url = new URL(meta.scriptUrl);
+    assert.equal(url.origin, "https://raw.githubusercontent.com");
+    assert.match(url.pathname, /^\/TrexxyMon\/Cinder-Extensions-Testing\/[0-9a-f]{40}\//);
+    assert.equal(url.pathname.split("/").pop(), source.id + ".js");
+  }
+});
+
 test("search and browse share one read, preserve format selection and ignore caller-supplied links", async () => {
   const { source, calls } = load("ebooks");
   const [hits, shelf] = await Promise.all([source.search("Zoe blue", 0), source.getDiscoverItems("latest", 1)]);
