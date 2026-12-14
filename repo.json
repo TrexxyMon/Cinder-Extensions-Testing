@@ -1,8 +1,19 @@
 {
-    "version":  "2.1.127",
+    "version":  "2.1.128",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "xoxocomic",
+                           "name": "XOXOComic",
+                           "version": "0.1.0-cinder",
+                           "description": "Browse western comics and read available issues on XOXOComic. Some issues have missing images on the site.",
+                           "language": "English",
+                           "contentType": "comics",
+                           "contentTypes": ["comic"],
+                           "contentSubtypes": ["westernComic"],
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/292562b6eb4b37d0130977c40b97377aff1c8955/xoxocomic.js"
+                       },
                        {
                            "id": "releasebb-magazines",
                            "name": "ReleaseBB Magazines",

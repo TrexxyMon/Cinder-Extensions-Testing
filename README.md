@@ -13,6 +13,7 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
+- **XOXOComic** searches western comics and browses Popular Comics and Latest Updates. Open a series to read its issues. No debrid account is needed. Some images also fail in the site's own reader. If the first image returns an HTML error page, Cinder reports it. Later pages can still be unavailable.
 - **DownMagaz** with direct DownUp downloads is now in the public catalog. If you used the private preview, update or install the public **DownMagaz** extension and choose your download service in its settings. [DownMagaz setup](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/downmagaz.md)
 - **ReleaseBB Magazines** appears in Magazine search and browses recent issues. Downloads use a connected debrid service. If an article only shows protected buttons, the extension checks the issue's public comments for matching PDF mirrors on FileQ, Uploady, or Rapidgator.
 - **PDFMagaz** searches and browses PDF magazine issues. NovaFile is tried first. When an issue has only NitroFlare, or its NovaFile links return 404/410, NitroFlare requires Real-Debrid. Enable **Use NitroFlare via Real-Debrid** in extension settings to retry an issue whose NovaFile link your service rejects. TorBox lists NovaFile as unsupported.
