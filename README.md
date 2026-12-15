@@ -13,6 +13,7 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
+- **GetComics** searches western comics and browses Latest Comics, DC Comics, Marvel Comics, and Other Comics. Download single-file issues and collected editions for offline reading. No debrid account is needed. If a transfer fails after it starts, turn on **Prefer Pixeldrain** in the extension settings and retry. [Supported files and limitations](docs/getcomics.md)
 - **XOXOComic** searches western comics and browses Popular Comics and Latest Updates. Open a series to read its issues. No debrid account is needed. Some images also fail in the site's own reader. If the first image returns an HTML error page, Cinder reports it. Later pages can still be unavailable.
 - **DownMagaz** with direct DownUp downloads is now in the public catalog. If you used the private preview, update or install the public **DownMagaz** extension and choose your download service in its settings. [DownMagaz setup](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/downmagaz.md)
 - **ReleaseBB Magazines** appears in Magazine search and browses recent issues. Downloads use a connected debrid service. If an article only shows protected buttons, the extension checks the issue's public comments for matching PDF mirrors on FileQ, Uploady, or Rapidgator.
