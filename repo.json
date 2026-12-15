@@ -1,20 +1,8 @@
 {
-    "version":  "2.1.129",
+    "version":  "2.1.130",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
-                       {
-                           "id": "getcomics",
-                           "name": "GetComics",
-                           "version": "0.1.0-cinder",
-                           "description": "Search and download individual comic issues and collected editions from GetComics.",
-                           "language": "English",
-                           "contentType": "comics",
-                           "contentTypes": ["comic"],
-                           "contentSubtypes": ["westernComic"],
-                           "browser": { "startUrl": "https://getcomics.org/" },
-                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/f35a19eb78afa36d5b5b878db19bf4771c055027/getcomics.js"
-                       },
                        {
                            "id": "xoxocomic",
                            "name": "XOXOComic",
