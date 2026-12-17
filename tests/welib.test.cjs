@@ -19,9 +19,9 @@ const script = fs.readFileSync(path.join(root, 'welib.js'), 'utf8');
 const runtime = fs.readFileSync(path.join(app, 'src/extensions/ExtensionRuntime.ts'), 'utf8');
 const sandbox = ts.createSourceFile('ExtensionRuntime.ts', runtime, ts.ScriptTarget.Latest, true)
   .statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'executeInSandbox');
-const execute = vm.runInNewContext(ts.transpileModule(sandbox.getText(), {
+const factory = ts.transpileModule(sandbox.getText(), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 }
-}).outputText + '\nexecuteInSandbox;', { URL, URLSearchParams, setTimeout, Buffer });
+}).outputText + '\nexecuteInSandbox;';
 const base = 'https://welib.gl';
 const id = '1'.repeat(32), second = '2'.repeat(32);
 const challenge = '<main><form id="captcha-form"><div class="h-captcha"></div></form></main>';
@@ -41,8 +41,11 @@ const card = (hash = id, format = 'epub', cover = 'https://img.y-cdn-y.com/cover
 
 function load(html = card(), overrides = {}) {
   const calls = [];
-  const source = execute(script, 'welib', { parseHTML: parser.parseHTML,
-    fetch: async (url, options) => { calls.push({ url, options }); return response(html); }, ...overrides });
+  const api = { parseHTML: parser.parseHTML,
+    fetch: async (url, options) => { calls.push({ url, options }); return response(html); }, ...overrides };
+  // Android 211 creates the API inside executeInSandbox. Newer builds accept it as an argument.
+  const execute = vm.runInNewContext(factory, { URL, URLSearchParams, setTimeout, Buffer, createCinderAPI: () => api });
+  const source = execute(script, 'welib', api);
   return { source, calls };
 }
 
@@ -240,6 +243,58 @@ test('does not transfer interstitials, conversions, untrusted hosts or other edi
     file('epub').replace('/example/', '/example?next=/'), 'javascript:alert(1)']) {
     await assert.rejects(resolve(ready(url)), /unexpected file/);
   }
+});
+
+test('a mobile layout can place the original download outside main without restarting the timer', async () => {
+  let visits = 0;
+  const page = '<html><body><main>Book</main><section><a class="js-partner-download-link" href="' +
+    file('epub') + '">Download</a></section></body></html>';
+  const { source } = load(detail(), { fetchBrowser: async (url, opts) => {
+    visits++;
+    assert.equal(url, base + slow);
+    assert.ok(parser.parseHTML(page).querySelector(opts.headers['X-Cinder-Wait-For-Selector']));
+    assert.equal(opts.headers['X-Cinder-Visible-Layout'], '1');
+    return response(page);
+  } });
+  assert.equal((await source.resolve({ id })).url, file('epub'));
+  assert.equal(visits, 1);
+});
+
+test('a browser refusal or rate limit is not another human check', async () => {
+  const verifyWebsite = () => assert.fail('should not prompt');
+  for (const [html, pattern] of [
+    ['<title>403 Forbidden</title>', /denied access/],
+    ['<title>429 Too Many Requests</title>', /rate limit/]
+  ]) {
+    const fetchBrowser = async () => response(html);
+    await assert.rejects(load(challenge, { fetchBrowser, verifyWebsite }).source.search('Austen'), pattern);
+    await assert.rejects(load(detail(), { fetchBrowser, verifyWebsite }).source.resolve({ id }), pattern);
+  }
+});
+
+test('a free download that goes back to the book page is reported without requeuing it', async () => {
+  let visits = 0;
+  const { source } = load(detail(), { fetchBrowser: async () => { visits++; return response(detail()); } });
+  await assert.rejects(source.resolve({ id }), /returned to the book page/);
+  assert.equal(visits, 1);
+});
+
+test('a download redirect to WeLib’s account screen stops the wait and explains how to sign in', async () => {
+  const account = '<title>Log in / Register - WeLib</title><main>' +
+    '<strong>Login required for download</strong><p>Please log in or register to continue with your download.</p>' +
+    '<form action="/account/register"></form><form action="/account/"><input type="password"></form></main>';
+  let visits = 0;
+  const { source } = load(detail('pdf'), {
+    fetchBrowser: async (url, options) => {
+      visits++;
+      assert.equal(url, base + slow);
+      assert.ok(parser.parseHTML(account).querySelector(options.headers['X-Cinder-Wait-For-Selector']));
+      return response(account);
+    },
+    verifyWebsite: () => assert.fail('a sign-in page is not a challenge')
+  });
+  await assert.rejects(source.resolve({ id }), /sign in.*globe/i);
+  assert.equal(visits, 1);
 });
 
 test('cancelling during the countdown discards even a successful response', async () => {

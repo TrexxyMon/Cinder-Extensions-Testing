@@ -3,8 +3,8 @@
 var WeLib = {
   id: "welib",
   name: "WeLib",
-  version: "0.1.0-cinder",
-  description: "Search WeLib and browse popular EPUB and PDF books. Free downloads have a countdown and may require verification.",
+  version: "0.1.1-cinder",
+  description: "Search WeLib and browse popular EPUB and PDF books. Free downloads have a countdown and may require verification or sign-in.",
   icon: "book-outline",
   language: "Multilingual",
   contentType: "books",
@@ -48,14 +48,27 @@ WeLib._challenge = function (r) {
     /<form\b[^>]*\bid=["']captcha-form["']|<title[^>]*>\s*(?:Verify you are human|Just a moment)|\bid=["']challenge-form["']/i.test(r && r.data || "");
 };
 
-WeLib._checkLimit = function (r) {
-  if (r && r.status === 429) throw Object.assign(new Error("WeLib is rate limiting requests. Try again later."), { stopSearch: true });
+WeLib._checkAccess = function (r) {
+  if (!r) return;
+  // A WebView returns rendered HTML with status 200 even on an HTTP error page.
+  var title = /<title\b[^>]*>\s*([^<]{1,160})<\/title>/i.exec(r.data || "");
+  var label = title ? title[1].trim() : "";
+  if (r.status === 429 || /^(?:429(?: Too Many Requests)?|Too Many Requests)$/i.test(label)) {
+    throw Object.assign(new Error("WeLib is rate limiting requests. Try again later."), { stopSearch: true });
+  }
+  if ((r.status === 403 || /^(?:403(?: Forbidden)?|Access denied|Forbidden)$/i.test(label)) && !this._challenge(r)) {
+    throw Object.assign(new Error("WeLib denied access without a verification prompt. Try again later."), { stopSearch: true });
+  }
 };
 
-WeLib._browserPage = async function (url, signal, ready, waitMs) {
+WeLib._browserPage = async function (url, signal, ready, waitMs, countdown) {
+  var headers = { "X-Cinder-Suppress-Interactive": "1", "X-Cinder-Wait-For-Selector": ready + ", #captcha-form, #challenge-form",
+    "X-Cinder-Min-Wait-Ms": "100", "X-Cinder-Max-Wait-Ms": String(waitMs) };
+  // Keep the same countdown page in the viewport while its scripts run.
+  // Cinder keeps the view transparent and leaves touch events with the app.
+  if (countdown) headers["X-Cinder-Visible-Layout"] = "1";
   var r = await cinder.fetchBrowser(url, { signal: signal, timeout: waitMs + 5000, browserUserAgent: "mobile",
-    headers: { "X-Cinder-Suppress-Interactive": "1", "X-Cinder-Wait-For-Selector": ready + ", #captcha-form, #challenge-form",
-      "X-Cinder-Min-Wait-Ms": "100", "X-Cinder-Max-Wait-Ms": String(waitMs) } });
+    headers: headers });
   this._check(signal);
   return r;
 };
@@ -66,23 +79,23 @@ WeLib._page = async function (path, signal, ready, waitForDownload) {
   // The free download page replaces its countdown with a short-lived link.
   // Let WeLib run that timer once in the same browser that passed verification.
   if (waitForDownload && !cinder.fetchBrowser) throw new Error("Update Cinder to use WeLib downloads.");
-  var r = waitForDownload ? await this._browserPage(url, signal, ready, 50000) :
+  var r = waitForDownload ? await this._browserPage(url, signal, ready, 50000, true) :
     await cinder.fetch(url, { headers: { Accept: "text/html", Referer: this._site + "/" }, timeout: 10000, signal: signal });
   this._check(signal);
-  this._checkLimit(r);
+  this._checkAccess(r);
   if (ready && this._challenge(r)) {
     // Try the saved browser session once. Passive searches hand verification
     // back to Cinder so the user chooses when to open the website.
     if (!waitForDownload && cinder.fetchBrowser) {
       var session = await this._browserPage(url, signal, ready, 2500);
-      this._checkLimit(session);
+      this._checkAccess(session);
       if (session && session.status === 200 && session.data && !this._challenge(session) &&
           cinder.parseHTML(session.data).querySelector(ready)) return session.data;
     }
     if (typeof cinder.verifyWebsite === "function") {
       r = await cinder.verifyWebsite(url, { successSelector: ready, blockedSelector: "#captcha-form, #challenge-form", browserUserAgent: "mobile", signal: signal });
       this._check(signal);
-      this._checkLimit(r);
+      this._checkAccess(r);
     }
   }
   if (this._challenge(r)) throw Object.assign(new Error("WeLib needs verification. Open the extension website in Cinder and try again."), { stopSearch: true });
@@ -197,12 +210,21 @@ WeLib.getBookDetails = async function (value) {
 };
 
 WeLib._file = async function (details, signal) {
-  var selector = "main a.js-partner-download-link[href]";
-  var html = await this._page(details.downloadPath, signal, selector, true);
+  var selector = "a.js-partner-download-link[href]";
+  // WeLib may require an account even after a successful human check.
+  // Stop waiting as soon as the sign-in page replaces the download.
+  var login = 'main form[action="/account/"] input[type="password"], main form[action="/account/register"]';
+  var html = await this._page(details.downloadPath, signal, selector + ", " + login, true);
   var doc = cinder.parseHTML(html);
   var link = doc.querySelector(selector);
+  if (!link && (doc.querySelector(login) || /login required for download/i.test(this._text(doc.querySelector("main"))))) {
+    throw new Error("WeLib requires you to sign in for this download. Tap the globe beside WeLib in Installed Extensions, sign in and try again.");
+  }
   if (!link && doc.querySelector(".js-partner-countdown")) {
     throw new Error("WeLib's free download is still waiting. Please try again later.");
+  }
+  if (!link && doc.querySelector('a[href="' + details.downloadPath + '"]')) {
+    throw new Error("WeLib returned to the book page. Open WeLib in Cinder, check your access and try again.");
   }
   if (!link) throw new Error("WeLib did not provide the original file. Try again later or choose another edition.");
   // Ignore conversion links, ads and links for related books. Never cache
