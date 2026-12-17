@@ -1,8 +1,21 @@
 {
-    "version":  "2.1.130",
+    "version":  "2.1.131",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "welib",
+                           "name": "WeLib",
+                           "version": "0.1.0-cinder",
+                           "description": "Search WeLib and browse popular EPUB and PDF books. Free downloads have a countdown and may require verification.",
+                           "language": "Multilingual",
+                           "contentType": "books",
+                           "contentTypes": ["ebook"],
+                           "excludeFromDefaultMetadataProviders": true,
+                           "debridSupport": "none",
+                           "browser": { "startUrl": "https://welib.gl/", "userAgent": "mobile" },
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/f21347d11b00c30d9a840150a50d8fbd7e6261cc/welib.js"
+                       },
                        {
                            "id": "xoxocomic",
                            "name": "XOXOComic",
