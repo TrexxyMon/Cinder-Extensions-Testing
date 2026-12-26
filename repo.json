@@ -1,8 +1,22 @@
 {
-    "version":  "2.1.133",
+    "version":  "2.1.136",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "libcats",
+                           "name": "Libcats / BookSee",
+                           "version": "0.1.0-cinder",
+                           "description": "Search Libcats and BookSee, browse top books and download supported original editions after the site's countdown.",
+                           "language": "Multilingual",
+                           "contentType": "books",
+                           "contentTypes": ["ebook"],
+                           "excludeFromDefaultMetadataProviders": true,
+                           "browser": {"startUrl": "https://libcats.org/"},
+                           "capabilities": {"search": true, "searchDownloads": true, "discover": true, "resolve": true, "resolveOnDownload": true, "download": false, "manga": false},
+                           "minCinderVersion": "1.2.5",
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/52a42eb2931e1e71155223009ce9399cdc0ea09b/libcats.js"
+                       },
                        {
                            "id": "xoxocomic",
                            "name": "XOXOComic",
