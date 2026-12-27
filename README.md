@@ -13,7 +13,6 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 [TrexxyMon/Cinder-Extensions-Testing](https://github.com/TrexxyMon/Cinder-Extensions-Testing)
 
 ## Available Extensions
-- **Libcats / BookSee** searches both catalogs and browses Top Books. Supported original editions download after the site's countdown. No debrid account is needed. [Search, formats and troubleshooting](docs/libcats.md)
 - **XOXOComic** searches western comics and browses Popular Comics and Latest Updates. Open a series to read its issues. No debrid account is needed. Some images also fail in the site's own reader. If the first image returns an HTML error page, Cinder reports it. Later pages can still be unavailable.
 - **DownMagaz** with direct DownUp downloads is now in the public catalog. If you used the private preview, update or install the public **DownMagaz** extension and choose your download service in its settings. [DownMagaz setup](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/downmagaz.md)
 - **ReleaseBB Magazines** appears in Magazine search and browses recent issues. Downloads use a connected debrid service. If an article only shows protected buttons, the extension checks the issue's public comments for matching PDF mirrors on FileQ, Uploady, or Rapidgator.
@@ -25,6 +24,12 @@ https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/main/repo.
 - **ReadComicsOnline**: Searches, browses, and reads western comics from ReadComicsOnline.ru with direct requests and browser fallback.
 
 ## Moved to the public repository
+
+**Libcats / BookSee** is now in the [main catalog](https://github.com/TrexxyMon/Cinder-Extensions#how-to-install).
+In Cinder `1.2.5` or later, keep the extension installed, add the main repository
+if needed, refresh both repositories and open **Updates** to install `0.1.1-cinder`
+or later. The extension and book IDs stay the same.
+See [Libcats / BookSee setup and download help](https://github.com/TrexxyMon/Cinder-Extensions/blob/main/docs/libcats.md).
 
 **WeLib** is now in the [public catalog](https://github.com/TrexxyMon/Cinder-Extensions#how-to-install).
 Keep WeLib installed, refresh both repositories and open **Updates** to get
