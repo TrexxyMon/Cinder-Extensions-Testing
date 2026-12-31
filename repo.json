@@ -1,8 +1,23 @@
 {
-    "version":  "2.1.137",
+    "version":  "2.1.138",
     "name":  "Cinder Private Extensions (Updated)",
     "author":  "TrexxyMon",
     "extensions":  [
+                       {
+                           "id": "thelastshelf",
+                           "name": "The Last Shelf",
+                           "version": "0.1.0-cinder",
+                           "description": "Requires Cinder 1.2.5 or later. Search The Last Shelf and download individual books through debrid.",
+                           "language": "Multilingual",
+                           "contentType": "books",
+                           "contentTypes": ["ebook"],
+                           "debridSupport": "required",
+                           "debridDescription": "Requires individual torrent file selection in Cinder 1.2.5 or later and a connected debrid service.",
+                           "excludeFromDefaultMetadataProviders": true,
+                           "capabilities": {"search": true, "searchDownloads": true, "resolve": true, "resolveOnDownload": true, "discover": false, "download": false, "manga": false},
+                           "scriptUrl": "https://raw.githubusercontent.com/TrexxyMon/Cinder-Extensions-Testing/a1ede6ca749b5548f0d34f9f69aacc256f1ed70c/thelastshelf.js",
+                           "minCinderVersion": "1.2.5"
+                       },
                        {
                            "id": "xoxocomic",
                            "name": "XOXOComic",
