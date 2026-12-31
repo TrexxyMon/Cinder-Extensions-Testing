@@ -12,7 +12,7 @@ Search for a title, author, ISBN, edition MD5 or a link copied from [The Last Sh
 - Each page uses one request to the site's reduced-quota search for clients without the browser widget. Verification or rate-limit responses stop the request. The Last Shelf can change its policies or metadata at any time.
 - Standalone EPUB, PDF, CBZ and CBR records are eligible. Empty or short pages can occur when the original results include only containers, unsupported formats or incomplete records. There is no fallback to a whole torrent, ZIP or TAR.
 - Resolution rechecks the selected format, byte count, edition digest and active torrent. It asks the project's catalog for a single-file plan and polls for a limited time. It accepts known digest, numeric and opaque identifier filenames only. A changed, unknown or ambiguous mapping can prevent an edition from resolving.
-- Cinder handles the provider request, including the torrent identifier. Cinder checks the relative path and size before device transfer and verifies the selected book's MD5 on completion. Providers can receive the full torrent and may cache other files. Seed counts do not guarantee availability.
+- Cinder handles the provider request, including the torrent identifier. Cinder checks the relative path and size before device transfer and verifies the selected book's MD5 on completion. Version 0.1.1 supplies the full torrent size when the book record and plan agree. Cinder builds with the TorBox confirmation can then show the collection size and selected file size separately. Earlier builds ignore the extra size and keep their existing provider behavior. Seed counts do not guarantee availability.
 
 ## Maintenance
 

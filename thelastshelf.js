@@ -151,16 +151,24 @@ async function resolve(item, context) {
   if (typeof file.magnet !== "string" || file.magnet.length > 8192 ||
       file.magnet.split("&")[0] !== magnet || /&xt=/i.test(file.magnet)) throw new Error(noMatch);
   const filePath = selectionPath(file, book.id);
+  // Keep remote collection size distinct from bytes sent to the device.
+  // If the two records disagree, let Cinder look up the torrent size itself.
+  const selector = { filePath, expectedSize: file.bytes, expectedMd5: book.id };
+  const matches = active.filter(t => t.btih === file.btih);
+  if (Number.isSafeInteger(file.bytes_torrent) && file.bytes_torrent >= file.bytes &&
+      matches.every(t => t.tamano === file.bytes_torrent)) {
+    selector.torrentSize = file.bytes_torrent;
+  }
   const name = book.title.replace(/[\x00-\x1f\\/:*?"<>|]/g, " ").slice(0, 64).trim() || "Book";
   return {
     debridLink: magnet, fileSize: file.bytes,
     fileName: name + "-" + book.id.slice(0, 10) + "." + book.format,
-    debridFileSelector: { filePath, expectedSize: file.bytes, expectedMd5: book.id }
+    debridFileSelector: selector
   };
 }
 
 __cinderExport = {
-  id: "thelastshelf", name: "The Last Shelf", version: "0.1.0-cinder",
+  id: "thelastshelf", name: "The Last Shelf", version: "0.1.1-cinder",
   description: "Requires Cinder 1.2.5 or later. Search The Last Shelf and download individual books through debrid.",
   icon: "library-outline", language: "Multilingual", contentType: "books", contentTypes: ["ebook"],
   debridSupport: "required", excludeFromDefaultMetadataProviders: true,

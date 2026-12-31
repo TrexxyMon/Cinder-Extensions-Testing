@@ -166,3 +166,18 @@ test("rate limits, verification and unexpected responses stop without automatic 
     assert.equal(calls.length, 1);
   }
 });
+
+test("only matching full torrent sizes from the selected torrent and plan reach Cinder", async () => {
+  const total = 165221852942;
+  const book = { ...detail, torrents: [{ ...detail.torrents[0], tamano: 50 },
+    { ...detail.torrents[0], btih: "c".repeat(40), tamano: 80 }] };
+  for (const [reported, planned, expected] of [[total, total, total], [total, 9000], [1, 1], [5000.5,5000.5], [null,null]]) {
+    book.torrents[0].tamano = reported;
+    const job = { estado: "listo", resultado: { torrents: [{ ...file, bytes_torrent: planned }] } };
+    const { source } = harness({ book, job });
+    const result = await source.resolve((await source.search("a"))[0]);
+    assert.equal(result.debridFileSelector.torrentSize, expected);
+    assert.equal(result.fileSize, 4000);
+    assert.equal(result.debridFileSelector.expectedSize, 4000);
+  }
+});
